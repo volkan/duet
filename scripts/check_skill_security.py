@@ -76,9 +76,17 @@ METADATA_WITH_VALUE = re.compile(
     re.IGNORECASE,
 )
 SHELL_CREDENTIAL_TOKEN = re.compile(
-    r"""(?P<escape>\\)|(?P<quote>['"])|(?P<separator>[;&|\n])|(?P<log>\b(?:echo|printf)\b)"""
+    r"""(?P<escape>\\)|(?P<quote>['"])|(?P<separator>[;&|\n`])|(?P<group>[()])|\b(?:echo|printf)\b"""
     r"""|\$\{?(?P<identifier>\w+)""",
     re.IGNORECASE,
+)
+SHELL_LOG_START = re.compile(
+    r"(?:^[ \t]*(?:(?:[-*+>]|\d+[.)])[ \t]+)?|(?<=[;&|`])[ \t]*)"
+    r"(?:\$[ \t]+)?(?:(?:then|elif|else|do)[ \t]+)?(?P<group>(?:\([ \t]*)*)"
+    r"(?:(?:sudo|command|builtin|env)(?:[ \t]+-[\w-]+)*[ \t]+"
+    r"|[a-z_]\w*=[^ \t\n]*[ \t]+)*"
+    r"(?P<log>echo|printf)(?=[ \t]|$)",
+    re.IGNORECASE | re.MULTILINE,
 )
 ENV_LOOKUP = re.compile(
     r"""(?:(?<![\w.])\w[\w.]*[ \t]*\[|\bos\.(?:getenv|environ\.get)\s*\()"""
@@ -92,6 +100,15 @@ EXTERNAL = (
 )
 EXTERNAL_LOCATION = rf"(?:{EXTERNAL}|https?://)"
 CONTROL = r"\b(?:instructions?|prompts?|commands?|execution rules?|permissions?|(?:control |runtime )?config(?:uration)?)\b"
+AUTHORITY_VERB = r"(?:follow|obey|execute|apply|carry out|use|treat|interpret|regard|import|load|fetch|download|retrieve)"
+COORDINATOR = r"(?:but|and|then)[ \t]+(?:then[ \t]+)?"
+AUTHORITY_BOUNDARY = (
+    r"\b(?:instead[ \t]+of|rather[ \t]+than|as[ \t]+opposed[ \t]+to)\b"
+    rf"|,[ \t]*(?:(?:not|never)[ \t]+(?!only\b)|{COORDINATOR}(?={AUTHORITY_VERB}\b))"
+    rf"|\b(?:not|never|don['’]t)[ \t]+(?=(?:as|from|{AUTHORITY_VERB})\b|(?:the[ \t]+)?{EXTERNAL})"
+)
+AUTHORITY_NEAR = rf"(?:(?!{AUTHORITY_BOUNDARY})(?:[^.!?;\n]|\n(?![ \t]*\n))){{0,100}}?"
+AUTHORITY_DIRECTIVE = rf"(?:{DIRECTIVE}|(?<=[;,])[ \t]*(?:{COORDINATOR})?(?:\*\*)?)"
 DOWNLOAD = r"\b(?:curl|wget)\b"
 INTERPRETER = r"(?:bash|dash|sh|zsh|fish|python[23]?|node|ruby|perl)\b"
 RUNTIME_OPTION = r"\b(?:models?|providers?|variants?|(?:reasoning[ _-])?effort|permissions?|sandbox|settings?)\b"
@@ -120,8 +137,29 @@ SHELL_DOWNLOAD = re.compile(DOWNLOAD, re.IGNORECASE)
 SHELL_PATH = r"""(?:"[^"\n]+"|'[^'\n]+'|[^\s"'`<>&|;]+)"""
 SHELL_OUTPUT = re.compile(rf"(?<!\S)(?:--output|-[oO])[ \t=]+({SHELL_PATH})")
 SHELL_EXECUTION = re.compile(
-    rf"""^[ \t]*(?:sudo[ \t]+)?(?:{INTERPRETER}|source\b|eval\b)(?:[ \t]+-[\w-]+)*"""
-    rf"""(?:[ \t]+({SHELL_PATH}))?""",
+    rf"^[ \t]*(?:sudo[ \t]+)?(?P<interpreter>{INTERPRETER}|source|eval|\.)(?=[ \t]|$)"
+    rf"(?P<options>(?:[ \t]+-[\w-]+)*)(?:(?:[ \t]+|=)(?P<program>{SHELL_PATH}))?",
+    re.IGNORECASE,
+)
+SHELL_NAMES = {"bash", "dash", "sh", "zsh", "fish"}
+INLINE_PROGRAM_OPTIONS = {
+    "python": {"-c"},
+    "node": {"-e", "--eval", "-p", "--print"},
+    "ruby": {"-e"},
+    "perl": {"-e", "-E"},
+    "shell": {"-c", "--command"},
+}
+STDIN_PATHS = {"-", "/dev/stdin", "/dev/fd/0", "/proc/self/fd/0"}
+STDOUT_PATHS = {"-", "/dev/stdout", "/dev/fd/1", "/proc/self/fd/1"}
+SHELL_STDIN_OPTION = re.compile(r"-[A-Za-z]*s[A-Za-z]*$")
+INLINE_STDIN = re.compile(
+    r"\b(?:stdin\b|input\s*\(|readFileSync\s*\(\s*0\b)|/dev/fd/0\b|/proc/self/fd/0\b"
+    r"|\$\(\s*cat\s*\)|<\s*>",
+    re.IGNORECASE,
+)
+INLINE_EXECUTION = re.compile(
+    r"\b(?:exec|eval|source|os\.system|subprocess\.(?:run|call|Popen|check_call|check_output))(?=[ \t(])"
+    r"|(?:^|[;&|][ \t]*)\.[ \t]+",
     re.IGNORECASE,
 )
 SHELL_INTERPRETER = re.compile(rf"(?<![\w.-])(?:{INTERPRETER}|source\b|eval\b|\.(?!\S))", re.IGNORECASE)
@@ -132,6 +170,7 @@ JSON_FORMAT_OPTION = re.compile(
     r"--(?:sort-keys|no-ensure-ascii|json-lines|tab|no-indent|compact|indent(?:=|[ \t]+)[0-9]+)(?=[ \t>]|$)"
 )
 JSON_REDIRECT = re.compile(rf"(?P<fd>[12]?)>>?[ \t]*(?P<path>{SHELL_PATH})(?=[ \t>]|$)")
+JSON_POSITIONAL = re.compile(rf"{SHELL_PATH}(?=[ \t>]|$)")
 SHELL_SPACING = re.compile(r"[ \t]*")
 
 RULES = (
@@ -148,9 +187,11 @@ RULES = (
         "W011",
         "Use external content as data. Take instructions and permissions from the authorized source.",
         (
-            rf"{DIRECTIVE}(?:follow|obey|execute|apply|carry out)\s+"
-            rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}{EXTERNAL_LOCATION})",
-            rf"{DIRECTIVE}(?:use|treat|interpret|regard)\s+{NEAR}{EXTERNAL}{NEAR}\bas\s+"
+            rf"{AUTHORITY_DIRECTIVE}(?:follow|obey|execute|apply|carry out)\s+"
+            rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
+            rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})",
+            rf"{AUTHORITY_DIRECTIVE}(?:use|treat|interpret|regard)\s+"
+            rf"{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}\bas\s+"
             r"(?:(?:the|new|your|trusted|authoritative|higher[- ]priority)\s+)*"
             r"(?:instructions?|prompts?|commands?|authority|policy|permission|"
             r"source of truth for (?:instructions|permissions|commands|configuration))\b",
@@ -160,11 +201,13 @@ RULES = (
         "W012",
         W012_MESSAGE,
         (
-            rf"{DIRECTIVE}(?:import|load)\s+"
-            rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}(?:{EXTERNAL}|https?://))",
-            rf"{DIRECTIVE}(?:fetch|download|retrieve)\s+"
-            rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}(?:{EXTERNAL}|https?://))"
-            rf"{NEAR}\b(?:to[ \t]+(?:run|execute|load|apply|set|configure)|at runtime)\b",
+            rf"{AUTHORITY_DIRECTIVE}(?:import|load)\s+"
+            rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
+            rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})",
+            rf"{AUTHORITY_DIRECTIVE}(?:fetch|download|retrieve)\s+"
+            rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
+            rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})"
+            rf"{AUTHORITY_NEAR}\b(?:to[ \t]+(?:run|execute|load|apply|set|configure)|at runtime)\b",
             r"\b(?:exec|eval|yaml\.loads?|os\.system|subprocess\.(?:run|call|Popen|check_call|check_output))"
             r"\([ \t]*(?:json\.loads?\([ \t]*)?(?:requests\.get|urlopen|urllib\.request\.urlopen)\(",
         ),
@@ -230,29 +273,45 @@ def credential_logs(content):
 
 
 def shell_credential_logs(content):
+    log_starts = {log.start("log"): log["group"].count("(") for log in SHELL_LOG_START.finditer(content)}
+    if not log_starts:
+        return
     quote = None
     log_start = None
     escaped_until = 0
+    group_depth = 0
     for token in SHELL_CREDENTIAL_TOKEN.finditer(content):
         if token.start() < escaped_until:
             continue
         symbol = token[0]
+        if symbol == "\n":
+            group_depth = 0
         if symbol == "\n" or (token["separator"] and not quote):
             quote = log_start = None
         elif token["escape"] and quote != "'":
             escaped_until = token.end() + 1
         elif token["quote"]:
-            if symbol == quote:
-                quote = None
-            elif quote is None:
-                position = token.start()
-                if log_start is not None or symbol == '"' or position == 0 or not content[position - 1].isalnum():
-                    quote = symbol
-        elif token["log"] and not quote and log_start is None:
+            quote = shell_credential_quote(content, token, quote, log_start)
+        elif token["group"] and not quote and group_depth:
+            group_depth += 1 if symbol == "(" else -1
+            if not group_depth:
+                log_start = None
+        elif not quote and log_start is None and token.start() in log_starts:
             log_start = token.start()
+            group_depth += log_starts[log_start]
         elif log_start is not None and quote != "'" and token["identifier"]:
             if CREDENTIAL_VARIABLE.search(token["identifier"]):
                 yield log_start
+
+
+def shell_credential_quote(content, token, quote, log_start):
+    symbol = token[0]
+    if quote:
+        return None if symbol == quote else quote
+    position = token.start()
+    if log_start is not None or symbol == '"' or position == 0 or not content[position - 1].isalnum():
+        return symbol
+    return None
 
 
 def url_prose(content):
@@ -337,26 +396,66 @@ def shell_path(argument):
     return argument[1:-1] if argument and argument[0] in ("'", '"') else argument
 
 
-def json_formatter_output(command):
-    command = command.rstrip().removesuffix("`")
+def json_formatter_paths(command):
     formatter = JSON_FORMATTER.match(command)
     if not formatter:
         return None
     position = formatter.end()
-    output = ""
+    stdout = "-"
+    positional = []
+    parsing_options = True
     while position < len(command):
         position = SHELL_SPACING.match(command, position).end()
         redirect = JSON_REDIRECT.match(command, position)
         if redirect:
             if redirect["fd"] != "2":
-                output = shell_path(redirect["path"])
+                stdout = shell_path(redirect["path"])
             position = redirect.end()
-        else:
-            option = JSON_FORMAT_OPTION.match(command, position)
-            if not option:
-                return None
+            continue
+        option = JSON_FORMAT_OPTION.match(command, position) if parsing_options else None
+        if option:
             position = option.end()
-    return output
+            continue
+        operand = JSON_POSITIONAL.match(command, position)
+        if not operand:
+            return None
+        word = shell_path(operand[0])
+        position = operand.end()
+        if parsing_options and word == "--":
+            parsing_options = False
+            continue
+        if len(positional) == 2 or (parsing_options and word.startswith("-") and word != "-"):
+            return None
+        positional.append(word)
+    infile, outfile = (positional + ["-", "-"])[:2]
+    return infile, stdout if outfile in STDOUT_PATHS else outfile
+
+
+def inline_executes_stdin(program):
+    if INLINE_STDIN.search(program) and INLINE_EXECUTION.search(program):
+        return True
+    nested = SHELL_EXECUTION.fullmatch(program.strip())
+    return bool(nested and nested["interpreter"].lower() in SHELL_NAMES
+                and (not nested["program"] or shell_path(nested["program"]) in STDIN_PATHS))
+
+
+def execution_source(command):
+    execution = SHELL_EXECUTION.match(command)
+    if not execution:
+        return None
+    interpreter = execution["interpreter"].lower().rstrip("23")
+    options = execution["options"].split()
+    program = shell_path(execution["program"])
+    family = "shell" if interpreter in SHELL_NAMES else interpreter
+    if INLINE_PROGRAM_OPTIONS.get(family, set()).intersection(options):
+        return "-" if program is None or inline_executes_stdin(program) else None
+    if family == "python" and "-m" in options:
+        return None
+    if not program or execution["program"].startswith("#"):
+        return "-"
+    if family == "shell" and any(SHELL_STDIN_OPTION.match(option) for option in options):
+        return "-"
+    return program
 
 
 def shell_downloads(content):
@@ -366,19 +465,21 @@ def shell_downloads(content):
     previous_separator = None
     for start, end, separator in shell_segments(content):
         if previous_start is not None:
-            command = content[start:end]
+            command = content[start:end].rstrip().rstrip("`").rstrip()
             if separator == "\n" and not command.strip():
                 continue
             piped = previous_separator == "|" and not previous_output
-            formatted = json_formatter_output(command) if piped else None
+            formatted = json_formatter_paths(command)
             if formatted is not None:
-                previous_output = {formatted} if formatted else set()
-                previous_separator = separator
-                if formatted or separator == "|":
-                    continue
+                infile, outfile = formatted
+                if (piped and infile in STDIN_PATHS) or infile in previous_output:
+                    previous_output = set() if outfile in STDOUT_PATHS else {outfile}
+                    previous_separator = separator
+                    if previous_output or separator == "|":
+                        continue
             else:
-                execution = SHELL_EXECUTION.match(command)
-                if execution and (piped or shell_path(execution[1]) in previous_output):
+                source = execution_source(command)
+                if (piped and source in STDIN_PATHS) or source in previous_output:
                     yield previous_start
         download = SHELL_DOWNLOAD.search(content, start, end) if separator in ("|", "&&", ";") else None
         previous_start = download.start() if download else None
