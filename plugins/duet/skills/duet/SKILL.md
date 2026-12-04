@@ -594,11 +594,11 @@ and other braces stay literal:
 ### Examples
 
 ```text
-Use Codex-only Duet review with --lead-model gpt-6.2-astra and --partner-model gpt-6.2-sol.
+Use Duet to review and fix with --recipe codex-review, --lead-model gpt-6.2-astra and --partner-model gpt-6.2-sol.
 ```
 
 ```text
-Use Codex-only Duet review with --lead-model gpt-6-astra and --partner-model gpt-5.6-sol.
+Use Duet to review and fix with --recipe codex-review, --lead-model gpt-6-astra and --partner-model gpt-5.6-sol.
 ```
 
 ```text

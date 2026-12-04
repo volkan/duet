@@ -342,10 +342,13 @@ then invoke `/duet` in Claude Code, `$duet` in Codex, or ask OpenCode or ZCode
 to use the `duet` skill. The [installation and upgrade guide](INSTALLATION.md)
 covers prerequisites, manual installation, updates, and migration.
 
-The shared skill shells out to the PATH-installed `duet` CLI. Its default
-review needs authenticated Claude Code and Codex CLIs. For an explicit
-Codex-only review, it selects `--recipe codex-review`; for custom pairings,
-install the selected backends. It creates a private run-info path and launches:
+The shared skill runs the `duet` CLI from PATH. For findings only, follow
+[Review only](#review-only). To review and fix with Codex in both roles, use
+the [`codex-review` recipe](#codex-only-review). For custom pairings, install
+the selected backends.
+
+A bare invocation uses the default recipe with authenticated Claude Code and
+Codex CLIs. The skill creates a private run-info path and runs this command.
 
 ```bash
 duet --recipe review --run-info-file "$DUET_RUN_INFO"
@@ -599,9 +602,9 @@ effort to use the native default for the selected model. See
 ### Review only
 
 Use the [README command](../README.md#review-only) to review staged changes
-with two Codex reviewers. The Codex sandbox is read-only. Duet writes the
-transcript and finding report to the private directory you pass to `--runs-dir`.
-Read `review.md` there or run `duet --report RUN` with the printed run path.
+with two Codex reviewers. The Codex sandbox is read-only. Duet creates a
+directory for the run under the private path you pass to `--runs-dir`. Open
+`review.md` in the printed run directory or pass that path to `duet --report`.
 Check the findings against the evidence before acting on them.
 
 Name the exact diff, commit, or files to review in `--task`. The partner
@@ -665,11 +668,13 @@ Duet reads the `result` text and the denied tool-call counts from the JSON.
 It discards the rest, including the session ID and tool input. An envelope that
 is not JSON, is not an object, has `is_error: true`, or has an empty `result`
 ends the run with `kickoff_error`. The `result` text has the same size limit as
-`--task`. The kickoff entry in `state.json` has `agent: "review-kickoff"`,
-`kind: "kickoff"`, and `tool_denials` when Claude reported them. Duet adds the
-denial note to the seed, so the first speaker sees it. A custom
-`--task-from-cmd` stays plain text, even when it prints Claude JSON. The kickoff
-entry does not change loop turn numbers or `turns_used`.
+`--task`. The kickoff entry in `state.json` has `agent: "review-kickoff"` and
+`kind: "kickoff"`. Its `tool_denials` field records the counts for that kickoff
+when Claude reports them. Duet adds the denial note to the kickoff output.
+When that output is the opening brief, both fresh peers receive the note on
+their first turns. A custom `--task-from-cmd` stays plain text, even when it
+prints Claude JSON. The kickoff entry does not change loop turn numbers or
+`turns_used`.
 
 ### Other pairings
 

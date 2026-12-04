@@ -188,8 +188,9 @@ recipe's default seed. `_recipe_start_speaker` starts the default Codex review
 with its lead reviewer, then hands findings to the resumed coder. Combining
 `--resume-codex` with an explicit seed, or resuming a Claude lead, preserves
 the historical partner-first handoff. Model choices remain optional and are
-passed through per slot. The Codex plugin selects this recipe
-for an explicit Codex-only request; plain `$duet` retains `review`.
+passed through per slot. The Codex plugin uses two read-only reviewers for a
+Codex-only review without edits. For a Codex-only review and fix, it selects
+`codex-review`. A bare `$duet` retains the `review` recipe.
 
 CLI `--dry-run` always enables preview on the YAML/JSON config path, including
 when the file says `dry_run: false`. It must never execute a configured kickoff,
