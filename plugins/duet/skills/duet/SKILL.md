@@ -408,10 +408,12 @@ requested effort with `--reasoning` or per-agent `reasoning_effort`.
 Duet passes `low` through `max` unchanged and rejects `minimal`. The
 native model determines which levels are available. Report model or effort
 errors without changing the selection. Use `--permission-mode plan` when
-the user requires the Antigravity peer to use read-only tools. With other
-modes, Antigravity applies native permissions. Use `--continue` only with
-Duet-managed Antigravity conversations. Keep the original plan setting.
-Start a fresh run if the user requests a change into or out of plan mode.
+the user requires the Antigravity peer to use read-only tools. Give a
+plan-mode reviewer the patch or changed file paths. For headless shell
+checks, use the regular profile and make sure Antigravity permits the
+required commands. Use `--continue` with the original plan setting and
+the local receipt Duet created for that conversation. Start a fresh run
+if the receipt is missing or the user requests a different plan setting.
 
 ## Model selection
 

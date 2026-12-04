@@ -38,6 +38,8 @@ import importlib.util
 import json
 import pathlib
 import sys
+import tempfile
+from unittest import mock
 
 
 # Per-level expectations. `prefix_marker` is a substring that MUST appear
@@ -73,7 +75,10 @@ def _agy_effort(m, captured, level):
         permission_mode="plan", metrics_enabled=False,
     )
     captured.clear()
-    m.call_agent(agent, "msg", cfg, first_turn_for_agent=True)
+    with tempfile.TemporaryDirectory() as home, mock.patch.object(
+        pathlib.Path, "home", return_value=pathlib.Path(home),
+    ):
+        m.call_agent(agent, "msg", cfg, first_turn_for_agent=True)
     cmd = captured[-1]
     return cmd[cmd.index("--effort") + 1] if "--effort" in cmd else "(none)"
 

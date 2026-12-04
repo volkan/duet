@@ -440,9 +440,12 @@ Duet launches native `agy` from PATH and passes explicit model IDs unchanged.
 The native effort levels are `low`, `medium`, `high`, `xhigh`, and `max`.
 Duet rejects `minimal` and leaves omitted effort to the CLI. Pass the prompt
 as a JSON event on standard input. Validate the selected private profile and
-the final result in the JSON stream. Resume with `--conversation` and reject
-a different UUID on return. Restore the original profile name and plan setting
-from Duet state because Antigravity retains the tools from the initial turn.
+the final result in the JSON stream. Give the peer its effective working
+directory for absolute file reads. Resume with `--conversation` and reject
+a different UUID on return. Antigravity retains the tools from the initial
+turn. Check the original profile name and plan setting against the read-only
+receipt in `~/.duet/agy-sessions/` before native resume. Create the receipt only
+after a successful fresh native turn. Dry runs skip this store.
 `init.tools` lists the CLI's broader tool inventory. Use
 `scripts/check_agy_tools.py` to verify the tools sent to the model.
 See [Antigravity peers](docs/USAGE.md#antigravity-peers) for setup.

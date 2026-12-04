@@ -61,6 +61,10 @@ not estimate tokens from bytes or infer prices. `system_prompt_bytes` and
 own prefix or combined-prompt framing; they are not provider input-token or
 full-wire-byte measurements.
 
+Antigravity records the model identifier from its initialization event when
+available. Its result reports cumulative conversation token counters. Duet
+records these with `usage_scope: session` and excludes them from token totals.
+
 Turn attempts record the selected `prompt_transport` as `combined_argv`,
 `combined_stdin`, `system_flag_and_message`, or `system_file_and_message`.
 The last two indicate a Claude system prompt flag or file and a message on

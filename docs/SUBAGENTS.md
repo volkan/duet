@@ -23,10 +23,13 @@ work directly even when a project's instructions request subagents.
 | Gemini | Set `experimental.enableAgents: false` through a private temporary system-settings overlay. Preserve the original system-defaults file location for each child process. | [Configuration and precedence](https://geminicli.com/docs/reference/configuration/), [Settings loader](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/config/settings.ts) |
 
 Antigravity resumes with the tools from the original turn. Duet reuses its
-profile name and refuses a different plan setting or a conversation without
-its saved profile. Plan mode requests only `read_file`. The regular profile
-also requests `write_file`, `edit_file`, and `run_command`. The native CLI
-may add `manage_task` to either profile.
+profile name and checks the conversation UUID and plan setting against a
+private local receipt under `~/.duet/agy-sessions/`. Duet records each receipt
+once after a successful fresh native turn. Missing or mismatched receipts
+block resume, including with `--trust-state`. Dry runs create no receipts.
+Plan mode requests only `read_file`. The regular profile also requests
+`write_file`, `edit_file`, and `run_command`. The native CLI may add
+`manage_task` to either profile.
 
 User tool exclusions are preserved when Duet adds its own. Codex controls
 follow extra config arguments and are reapplied when continuing an old run.

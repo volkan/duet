@@ -560,18 +560,20 @@ tool selection was tested with CLI 1.5.24. See
 
 Use `agy models` to list the native model IDs. Use `agy:reviewer` and
 pass the exact model ID with that slot's model flag. This pair uses Gemini 4
-Neon to review the current checkout and hands findings to a Codex coder.
+Neon to review the latest commit's patch and hands findings to a Codex coder.
 
 ```bash
 duet --lead codex:coder --partner agy:reviewer \
   --partner-model gemini-4-neon-xhigh --permission-mode plan \
-  --task "Review the latest commit for correctness and missing tests."
+  --task-from-cmd 'printf "%s\n\n" "Review this patch for correctness and missing tests." &&
+    git show --no-ext-diff --no-textconv HEAD'
 ```
 
 Use `--permission-mode plan` to select Antigravity's read-only tool profile.
-Without plan mode, the profile also includes editing and terminal tools.
-Antigravity applies its native permissions. See the [subagent policy](SUBAGENTS.md)
-for the tool configuration.
+Give a plan-mode reviewer the patch or changed file paths. Duet supplies the
+peer's working directory for absolute file reads. The regular profile includes
+editing and terminal tools. For headless shell checks, permit the required
+commands in Antigravity before launch. See the [subagent policy](SUBAGENTS.md).
 
 If you specify effort, Duet passes `low`, `medium`, `high`, `xhigh`, and
 `max` unchanged with `--effort`. The available levels depend on the
@@ -1100,7 +1102,7 @@ Use `--list` to triage ("which runs are still alive?") and `--status <run-id>` t
 - **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. Each turn sends only the partner's latest message, so Claude keeps the full thread in its session.
 - **Codex**: first call is `codex exec`. Duet then scans Codex's stderr for a `session id: <uuid>` line and persists the UUID to both the live `Agent` and `state.json`. Subsequent calls are `codex exec resume <uuid>` when a UUID was captured (parallel Codex sessions sharing the cwd are safe in this mode — Codex looks the session up by id, not recency). When no UUID was captured (older Codex builds, parser regressions, or continuing an older run that pre-dates UUID parsing), duet falls back to `codex exec resume --last` in the same `--cd`, which is keyed on "most recent in cwd". **In the `--last` fallback mode, don't run other codex sessions in that cwd while a duet is running** — they'd compete for recency. For `codex`/`codex` peers sharing one effective cwd, duet is stricter: Duet rejects a cwd-keyed resume before the call. If a first call returns a reply without a UUID, Duet saves the reply for diagnosis and records `setup_error`. The unsafe session handle is discarded. `--worktree` gives one duet Codex peer its own cwd; in fallback mode a parallel Codex session inside that same worktree can still race.
 - **Gemini**: each call uses `gemini -p ... --output-format json`, and resumes with `gemini --resume <session_id> -p ...`. Duet requires JSON output with `session_id`; if the installed Gemini CLI omits it, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
-- **Antigravity**: Duet reads the conversation UUID and reply from a successful JSON stream result. Use `--continue` to resume a Duet-managed Antigravity conversation with its original plan setting. Start a fresh run to switch into or out of plan mode. A standalone conversation ID does not carry the required Duet profile.
+- **Antigravity**: Duet reads the conversation UUID and reply from a successful JSON stream result. Use `--continue` with the original plan setting and the local receipt Duet stores under `~/.duet/agy-sessions/`. A dry run creates no receipt. Start a fresh run if the receipt is missing or if you need to change the plan setting.
 - **Copilot**: each call uses `copilot -p ... --output-format json`, and resumes with `copilot --resume=<session_id> -p ...`. Duet reads the final `result.sessionId` from Copilot's JSONL stream and persists it to the live `Agent` and `state.json`. If the installed Copilot CLI omits `sessionId`, returns malformed JSONL, or reports a nonzero `result.exitCode`, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
 - **OpenCode**: each call uses `opencode run --format json` (v1 adds `--dir <cwd>`; v2 adds `--standalone` and takes the project from the process cwd), and resumes with `opencode run -s <sessionID> ...`. Duet reads the top-level `sessionID` from OpenCode's JSONL event stream and persists it; the id is stable across turns (OpenCode does not rotate it), so resume is robustly id-keyed and two OpenCode agents can safely share one cwd. **`opencode run` exits 0 even when the model or a tool errors** — the failure is an `{"type":"error"}` event in the stream — so duet inspects the events and stops with `agent_error` on an error event or a missing `sessionID` rather than forwarding a broken reply.
 

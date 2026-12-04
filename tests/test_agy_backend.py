@@ -29,15 +29,15 @@ def native_result(**overrides):
     return 0, result, ""
 
 
-def native_stream(profile_name, result):
+def native_stream(profile_name, result, model=None):
     return "\n".join(json.dumps(event) for event in (
-        {"event": "init", "init": {"agent": profile_name}},
+        {"event": "init", "init": {"agent": profile_name, "model": model}},
         {"event": "step_update", "step_update": {"text_delta": "ignored trace"}},
         {"event": "result", "result": result},
     ))
 
 
-def mock_native_run(result, *, version="1.5.24", on_prompt=None):
+def mock_native_run(result, *, version="1.5.24", model=None, on_prompt=None):
     def run(command, **kwargs):
         if command == ["agy", "--version"]:
             return 0, version, ""
@@ -48,7 +48,7 @@ def mock_native_run(result, *, version="1.5.24", on_prompt=None):
         rc, output, stderr = result
         if isinstance(output, dict):
             profile_name = command[command.index("--agent") + 1]
-            output = native_stream(profile_name, output)
+            output = native_stream(profile_name, output, model)
         return rc, output, stderr
 
     return mock.patch.object(duet, "_run", side_effect=run)
@@ -58,7 +58,15 @@ class AgyBackendTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        self.cwd = pathlib.Path(directory.name)
+        root = pathlib.Path(directory.name)
+        self.cwd = root / "checkout"
+        self.home = root / "home"
+        self.cwd.mkdir()
+        self.home.mkdir()
+        home_patch = mock.patch.object(pathlib.Path, "home", return_value=self.home)
+        home_patch.start()
+        self.addCleanup(home_patch.stop)
+        self.receipts = self.home / ".duet" / "agy-sessions"
         self.agent = duet.Agent(name="agy-coder", backend="agy", role="coder")
         self.other = duet.Agent(name="other", backend="codex")
         self.cfg = duet.DuetConfig(cwd=self.cwd, agents=[self.other, self.agent])
@@ -101,6 +109,8 @@ class AgyBackendTests(unittest.TestCase):
             self.assertNotIn("private payload", definition)
             prompt = json.loads(kwargs["stdin"])["message"]["content"]
             self.assertTrue(prompt.endswith(message))
+            self.assertIn(f"Working directory: {str(self.agent.cwd_override.resolve())!r}", prompt)
+            self.assertIn("Use absolute paths in tool calls.", prompt)
             self.assertTrue(kwargs["redact_command"])
             self.assertEqual(kwargs["cwd"], self.agent.cwd_override.resolve())
             if len(profiles) == 1:
@@ -178,6 +188,55 @@ class AgyBackendTests(unittest.TestCase):
                 duet.validate_config(self.cfg)
             run.assert_not_called()
 
+    def test_restored_scope_must_match_local_receipt_at_config_and_dispatch(self):
+        self.cfg.permission_mode = "plan"
+        with mock_native_run(native_result()):
+            self.call()
+        original = duet.agent_state(self.agent)
+        for changes, error in (
+            ({"plan": False}, "matching local Duet conversation receipt"),
+            ({"conversation_id": OTHER_CONVERSATION}, "readable local Duet conversation receipt"),
+        ):
+            with self.subTest(changes=changes), mock.patch.object(duet, "_run") as run:
+                profile = {**original["agy_profile"], **changes}
+                changed = dict(original, agy_profile=profile, session_id=profile["conversation_id"])
+                state = {"agents": [duet.agent_state(self.other), changed]}
+                self.cfg.agents = duet._agents_from_state(state, argparse.ArgumentParser(), "--continue")
+                self.agent = self.cfg.agents[1]
+                self.cfg.permission_mode = "plan" if profile["plan"] else "default"
+                with self.assertRaisesRegex(SystemExit, error):
+                    duet.validate_config(self.cfg)
+                with self.assertRaisesRegex(duet.AgentRunError, error):
+                    self.call(first_turn=False)
+                run.assert_not_called()
+
+    def test_native_session_receipt_is_private_and_never_replaced(self):
+        with mock_native_run(native_result()):
+            self.call()
+        receipt = self.receipts / f"{CONVERSATION}.json"
+        original = receipt.read_bytes()
+        self.assertEqual(self.receipts.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(receipt.stat().st_mode & 0o777, 0o400)
+        self.assertEqual(set(json.loads(original)), {"schema", "name", "plan"})
+        self.agent = duet.Agent(name="fresh", backend="agy")
+        self.cfg.agents[1] = self.agent
+        with mock_native_run(native_result()):
+            with self.assertRaisesRegex(duet.AgentRunError, "conversation ID Duet has already recorded"):
+                self.call()
+        self.assertIsNone(self.agent.session_id)
+        self.assertEqual(receipt.read_bytes(), original)
+
+    def test_resume_never_recreates_a_missing_receipt(self):
+        with mock_native_run(native_result()):
+            self.call()
+        receipt = self.receipts / f"{CONVERSATION}.json"
+        receipt.unlink()
+        with mock.patch.object(duet, "_run") as run:
+            with self.assertRaisesRegex(duet.AgentRunError, "readable local Duet conversation receipt"):
+                self.call(first_turn=False)
+            run.assert_not_called()
+        self.assertFalse(receipt.exists())
+
     def test_config_cannot_supply_a_saved_native_profile(self):
         with mock_native_run(native_result()):
             self.call()
@@ -243,6 +302,30 @@ class AgyBackendTests(unittest.TestCase):
         self.assertIn("[dry-run agy/agy-coder]", reply)
         self.assertNotIn("private peer message", reply)
         self.assertEqual(duet._agy_conversation_id(self.agent.session_id), self.agent.session_id)
+        self.assertFalse(self.receipts.exists())
+        self.cfg.dry_run = False
+        with mock.patch.object(duet, "_run") as run:
+            with self.assertRaisesRegex(duet.AgentRunError, "readable local Duet conversation receipt"):
+                self.call(first_turn=False)
+            run.assert_not_called()
+
+    def test_native_metadata_preserves_session_counters_and_sanitizes_fields(self):
+        self.cfg.metrics_enabled = True
+        with mock_native_run(native_result(usage={"input_tokens": 50}), model="gemini-4-neon"):
+            self.call()
+        first_turn = dict(self.agent.last_call_metrics)
+        usage = {"input_tokens": 129, "output_tokens": 10, "thinking_tokens": 2,
+                 "cache_read_tokens": False, "unrecognized": 50}
+        with mock_native_run(native_result(usage=usage), model="https://private.example/model"):
+            self.call(first_turn=False)
+        resumed = self.agent.last_call_metrics
+        self.assertEqual(first_turn["model_reported"], "gemini-4-neon")
+        self.assertNotIn("model_reported", resumed)
+        self.assertEqual(first_turn["usage_scope"], "session")
+        self.assertEqual(resumed["usage_scope"], "session")
+        self.assertEqual(first_turn["usage"], {"input_tokens": 50})
+        self.assertEqual(resumed["usage"], {"input_tokens": 129, "output_tokens": 10,
+                                            "reasoning_tokens": 2})
 
 
 if __name__ == "__main__":

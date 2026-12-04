@@ -692,7 +692,8 @@ def _validate_native_backend_config(agent: Agent, cfg: DuetConfig,
     reasoning = effective_reasoning(agent, cfg.reasoning)
     try:
         if agent.backend == "agy":
-            _agy_requested_options(agent, reasoning, cfg.permission_mode == "plan")
+            _agy_requested_options(agent, reasoning, cfg.permission_mode == "plan",
+                                   check_receipt=not cfg.dry_run)
         elif agent.backend == "zcode":
             _zcode_requested_selection(agent, reasoning)
     except ValueError as exc:
@@ -2640,6 +2641,20 @@ def _metrics_record_gemini_metadata(agent: Agent, payload: object) -> None:
     _metrics_commit_invocation(agent, usage, models)
 
 
+def _metrics_record_agy_metadata(agent: Agent, model: object, result: dict) -> None:
+    metrics = agent.last_call_metrics
+    _metrics_set_models(metrics, [model])
+    usage: dict[str, int] = {}
+    _metrics_add_usage(usage, {}, result.get("usage"), {
+        "input_tokens": "input_tokens",
+        "output_tokens": "output_tokens",
+        "reasoning_tokens": "thinking_tokens",
+        "cache_read_input_tokens": "cache_read_tokens",
+    })
+    if usage:
+        metrics.update(usage=usage, usage_scope="session")
+
+
 def _metrics_record_opencode_metadata(agent: Agent, stdout: str) -> None:
     """Sum this command's native ``step_finish`` JSONL usage ledger."""
     usage: dict[str, int] = {}
@@ -3531,15 +3546,62 @@ def _agy_resume_profile(agent: Agent, conversation: str, plan: bool) -> str:
     profile = agent.agy_profile
     name = profile.get("name") if isinstance(profile, dict) else None
     if (not isinstance(name, str) or not re.fullmatch(r"duet-[0-9a-f]{32}", name)
-            or profile.get("schema") != 1 or profile.get("conversation_id") != conversation):
+            or type(profile.get("schema")) is not int or profile["schema"] != 1
+            or profile.get("conversation_id") != conversation):
         raise ValueError("Antigravity can resume only a conversation Duet started with a restricted profile")
     if profile.get("plan") is not plan:
         raise ValueError("Antigravity resume must use the original plan setting because tools are pinned")
     return name
 
 
+def _agy_receipt_directory(*, create: bool) -> pathlib.Path:
+    root = pathlib.Path.home() / ".duet"
+    directory = root / "agy-sessions"
+    for path, forbidden in ((root, 0o022), (directory, 0o077)):
+        if create:
+            path.mkdir(mode=0o700, exist_ok=True)
+        info = path.lstat()
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & forbidden:
+            raise ValueError("Antigravity conversation receipts require a private Duet directory")
+    return directory
+
+
+def _agy_receipt_data(name: str, plan: bool) -> bytes:
+    return json.dumps({"schema": 1, "name": name, "plan": plan}).encode("ascii")
+
+
+def _agy_check_receipt(conversation: str, name: str, plan: bool) -> None:
+    try:
+        path = _agy_receipt_directory(create=False) / f"{conversation}.json"
+        expected = _agy_receipt_data(name, plan)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            valid = (stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
+                     and not info.st_mode & 0o077
+                     and handle.read(len(expected) + 1) == expected)
+    except OSError as exc:
+        raise ValueError("Antigravity resume requires a readable local Duet conversation receipt") from exc
+    if not valid:
+        raise ValueError("Antigravity resume requires a matching local Duet conversation receipt")
+
+
+def _agy_record_receipt(directory: pathlib.Path, conversation: str, name: str, plan: bool) -> None:
+    path = directory / f"{conversation}.json"
+    # Publish only a complete receipt, and leave the first writer's binding in place.
+    with tempfile.NamedTemporaryFile(dir=directory) as handle:
+        handle.write(_agy_receipt_data(name, plan))
+        handle.flush()
+        os.fchmod(handle.fileno(), 0o400)
+        os.fsync(handle.fileno())
+        try:
+            os.link(handle.name, path)
+        except FileExistsError as exc:
+            raise ValueError("Antigravity returned a conversation ID Duet has already recorded") from exc
+
+
 def _agy_requested_options(agent: Agent, reasoning: Optional[str],
-                           plan: bool) -> tuple[list[str], Optional[str]]:
+                           plan: bool, *, check_receipt: bool) -> tuple[list[str], Optional[str]]:
     options = _delegation_safe_extra_args(agent)
     name = None
     if agent.session_id is not None:
@@ -3547,6 +3609,8 @@ def _agy_requested_options(agent: Agent, reasoning: Optional[str],
         if conversation is None:
             raise ValueError("Antigravity session_id must be a conversation UUID")
         name = _agy_resume_profile(agent, conversation, plan)
+        if check_receipt:
+            _agy_check_receipt(conversation, name, plan)
         options += ["--conversation", conversation]
     if agent.model:
         options += ["--model", agent.model]
@@ -3601,8 +3665,9 @@ def _agy_peer_profile(name: str, tools: tuple[str, ...]) -> Iterator[pathlib.Pat
         yield root
 
 
-def _read_agy_result(stdout: str, profile_name: str) -> dict:
+def _read_agy_result(stdout: str, profile_name: str) -> tuple[dict, object]:
     initialized = False
+    model = None
     result = None
     for line in stdout.split("\n"):
         if not line.strip():
@@ -3620,6 +3685,7 @@ def _read_agy_result(stdout: str, profile_name: str) -> dict:
             if initialized or not isinstance(init, dict) or init.get("agent") != profile_name:
                 raise ValueError("Antigravity did not select Duet's restricted agent profile")
             initialized = True
+            model = init.get("model")
         elif event.get("event") == "result":
             if not initialized:
                 raise ValueError("Antigravity result lacked a restricted agent initialization event")
@@ -3628,7 +3694,7 @@ def _read_agy_result(stdout: str, profile_name: str) -> dict:
                 raise ValueError("Antigravity JSON result must be an object")
     if result is None:
         raise ValueError("Antigravity JSON stream did not include a result event")
-    return result
+    return result, model
 
 
 def _parse_agy_turn(result: dict, expected_id: Optional[str]) -> tuple[str, str]:
@@ -3666,7 +3732,8 @@ def _call_agy_backend(agent: Agent, system_prompt: str, message: str,
                       reasoning: Optional[str]) -> tuple[str, Optional[str]]:
     plan = cfg.permission_mode == "plan"
     try:
-        options, saved_name = _agy_requested_options(agent, reasoning, plan)
+        options, saved_name = _agy_requested_options(agent, reasoning, plan,
+                                                     check_receipt=not cfg.dry_run)
         name = saved_name or f"duet-{uuid.uuid4().hex}"
         if cfg.dry_run:
             response, session = _agy_dry_reply(agent, message, reasoning)
@@ -3688,13 +3755,16 @@ def _run_agy_peer(agent: Agent, system_prompt: str, message: str, cfg: DuetConfi
                   pid_file_path: Optional[pathlib.Path]) -> tuple[str, str]:
     cwd = effective_agent_cwd(agent, cfg.cwd)
     deadline = time.monotonic() + cfg.per_turn_timeout
+    receipt_directory = _agy_receipt_directory(create=True) if agent.session_id is None else None
     _check_agy_version(cwd, min(10, cfg.per_turn_timeout), pid_file_path)
     tools = _AGY_READ_TOOLS if plan else (*_AGY_READ_TOOLS, *_AGY_WRITE_TOOLS)
     if plan:
         options += ["--mode", "plan"]
     for path in _agent_add_dirs(agent, cfg):
         options += ["--add-dir", str(path)]
-    prompt = f"=== ROLE ===\n{system_prompt}\n\n=== MESSAGE FROM PARTNER ===\n{message}"
+    prompt = (f"=== ROLE ===\n{system_prompt}\n\n"
+              f"Working directory: {str(cwd)!r}\nUse absolute paths in tool calls.\n\n"
+              f"=== MESSAGE FROM PARTNER ===\n{message}")
     stdin = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
     agent.last_call_metrics["prompt_transport"] = "combined_stdin"
     with _agy_peer_profile(name, tools) as root:
@@ -3709,8 +3779,12 @@ def _run_agy_peer(agent: Agent, system_prompt: str, message: str, cfg: DuetConfi
     if rc != 0:
         reason = FINISHED_TIMEOUT if rc == 124 else FINISHED_AGENT_ERROR
         raise AgentRunError(reason, _agent_exit_error("agy", rc, out, err))
-    response, session = _parse_agy_turn(_read_agy_result(out, name), agent.session_id)
+    result, model = _read_agy_result(out, name)
+    response, session = _parse_agy_turn(result, agent.session_id)
+    if receipt_directory is not None:
+        _agy_record_receipt(receipt_directory, session, name, plan)
     _metrics_record_raw_output(agent, out)
+    _metrics_record_agy_metadata(agent, model, result)
     return response, session
 
 
