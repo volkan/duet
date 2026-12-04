@@ -31,6 +31,11 @@ Plan mode requests only `read_file`. The regular profile also requests
 `write_file`, `edit_file`, and `run_command`. The native CLI may add
 `manage_task` to either profile.
 
+Duet creates `~/.duet` with owner-only permissions on first use. For
+Antigravity, an existing `~/.duet` must be a directory that you own, with
+group and other write permissions disabled. The receipt directory must also
+have owner-only permissions.
+
 User tool exclusions are preserved when Duet adds its own. Codex controls
 follow extra config arguments and are reapplied when continuing an old run.
 `--trust-state` does not opt out. OpenCode remote `--attach` and the old

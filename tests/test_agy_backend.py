@@ -226,6 +226,30 @@ class AgyBackendTests(unittest.TestCase):
         self.assertIsNone(self.agent.session_id)
         self.assertEqual(receipt.read_bytes(), original)
 
+    def test_first_run_creates_receipt_with_group_writable_umask(self):
+        self.cfg.task = "Review the checkout"
+        self.cfg.runs_dir = self.cwd / "runs"
+        self.cfg.max_turns = 1
+        self.cfg.metrics_enabled = False
+        self.assertFalse(self.receipts.parent.exists())
+
+        previous_umask = os.umask(0o002)
+        try:
+            with mock_native_run(native_result()) as run, \
+                    mock.patch.object(duet.signal, "signal"), \
+                    mock.patch.object(duet.sys.stdin, "isatty", return_value=False), \
+                    contextlib.redirect_stdout(io.StringIO()), \
+                    contextlib.redirect_stderr(io.StringIO()):
+                state = duet.run_duet(self.cfg)
+        finally:
+            os.umask(previous_umask)
+
+        self.assertEqual(state["finished_reason"], duet.FINISHED_MAX_TURNS, state["history"])
+        self.assertEqual(run.call_count, 2)
+        self.assertEqual(self.agent.session_id, CONVERSATION)
+        self.assertEqual(self.receipts.parent.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((self.receipts / f"{CONVERSATION}.json").is_file())
+
     def test_resume_never_recreates_a_missing_receipt(self):
         with mock_native_run(native_result()):
             self.call()

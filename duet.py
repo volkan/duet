@@ -881,6 +881,19 @@ def _spawn_git(cmd: list[str], label: str, timeout: int = 30) -> None:
         )
 
 
+def _duet_home() -> pathlib.Path:
+    return pathlib.Path.home() / ".duet"
+
+
+def _mkdir_artifact_dir(path: pathlib.Path, *, mode: int = 0o777) -> None:
+    home = _duet_home()
+    root = pathlib.Path(os.path.realpath(home.parent)) / home.name
+    if pathlib.Path(os.path.realpath(path)).is_relative_to(root):
+        # mkdir(parents=True) applies its mode only to the leaf.
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path.mkdir(parents=True, exist_ok=True, mode=mode)
+
+
 def setup_clone(repo_path: pathlib.Path, branch_name: str,
                 dest: pathlib.Path) -> pathlib.Path:
     """Clone `repo_path` to `dest` and cut `branch_name` at HEAD.
@@ -890,7 +903,7 @@ def setup_clone(repo_path: pathlib.Path, branch_name: str,
     no shared repo identity for v2 to misresolve.
     """
     dest = dest.expanduser().resolve()
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    _mkdir_artifact_dir(dest.parent)
     if dest.exists():
         raise RuntimeError(f"worktree destination already exists: {dest}")
     source_root = _git_repository_paths(repo_path)["root"]
@@ -978,7 +991,7 @@ def setup_worktree(repo_path: pathlib.Path, branch_name: str,
     or the default `<run_dir>/wt`.
     """
     dest = dest.expanduser().resolve()
-    dest.parent.mkdir(parents=True, exist_ok=True)
+    _mkdir_artifact_dir(dest.parent)
     if dest.exists():
         raise RuntimeError(f"worktree destination already exists: {dest}")
     cmd = ["git", "-C", str(repo_path), "worktree", "add", "-b", branch_name, str(dest)]
@@ -3555,7 +3568,7 @@ def _agy_resume_profile(agent: Agent, conversation: str, plan: bool) -> str:
 
 
 def _agy_receipt_directory(*, create: bool) -> pathlib.Path:
-    root = pathlib.Path.home() / ".duet"
+    root = _duet_home()
     directory = root / "agy-sessions"
     for path, forbidden in ((root, 0o022), (directory, 0o077)):
         if create:
@@ -4735,7 +4748,7 @@ def _worktree_dest(cfg: DuetConfig, wt_backend: str,
         return cfg.worktree_root / run_id
     if wt_backend == "opencode" and opencode_cli_major() >= 2:
         root = _git_repository_paths(cfg.cwd)["root"]
-        return pathlib.Path.home() / ".duet" / "worktrees" / _cwd_slug(root) / run_id
+        return _duet_home() / "worktrees" / _cwd_slug(root) / run_id
     return run_dir / "wt"
 
 
@@ -4836,7 +4849,7 @@ _METRIC_REASONS = {"converged", "converged_after_force", "max_turns", "timeout",
 
 
 def _metrics_root() -> pathlib.Path:
-    return pathlib.Path.home() / ".duet" / "metrics"
+    return _duet_home() / "metrics"
 
 
 def _metrics_now() -> str:
@@ -4855,7 +4868,7 @@ def _metrics_project_id(cwd: object) -> Optional[str]:
     if not isinstance(cwd, (str, pathlib.Path)) or not str(cwd):
         return None
     root = _metrics_root()
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _mkdir_artifact_dir(root, mode=0o700)
     key_path = root / "identity.key"
     if not key_path.exists():
         try:
@@ -5065,9 +5078,10 @@ def _write_metric_snapshot(snapshot: dict) -> bool:
     # exit/crash. Never wait for another writer on the agent's critical path.
     import fcntl
 
-    destination = _metrics_root() / "runs"
-    destination.mkdir(parents=True, exist_ok=True, mode=0o700)
-    locks = _metrics_root() / "locks"
+    root = _metrics_root()
+    destination = root / "runs"
+    _mkdir_artifact_dir(destination, mode=0o700)
+    locks = root / "locks"
     locks.mkdir(parents=True, exist_ok=True, mode=0o700)
     target = destination / (snapshot["id"] + ".json")
     with (locks / (snapshot["id"] + ".lock")).open("a") as lock:
@@ -5757,13 +5771,13 @@ def _allocate_run_dir(cfg: DuetConfig) -> tuple[pathlib.Path, str]:
     index. Returns (run_dir, run_id).
     """
     try:
-        cfg.runs_dir.mkdir(parents=True, exist_ok=True)
+        _mkdir_artifact_dir(cfg.runs_dir)
     except (OSError, PermissionError) as e:
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(cfg.cwd)).strip("-")[:80]
-        fallback = pathlib.Path.home() / ".duet" / "runs" / slug
+        fallback = _duet_home() / "runs" / slug
         print(f"[duet] cannot create runs dir {cfg.runs_dir}: {e}; "
               f"falling back to {fallback}", file=sys.stderr)
-        fallback.mkdir(parents=True, exist_ok=True)
+        _mkdir_artifact_dir(fallback)
         cfg.runs_dir = fallback
     # Auto-ignore everything duet writes (transcripts, state, worktrees) from
     # the host repo's POV. Idempotent — only written once per runs_dir.
@@ -6803,10 +6817,10 @@ def _register_run_in_home_index(run_dir: pathlib.Path,
     occupied by something weird) emit a one-line stderr notice but never
     fail the run.
     """
-    home_runs = (pathlib.Path.home() / ".duet" / "runs").resolve()
     try:
+        home_runs = (_duet_home() / "runs").resolve()
         run_resolved = run_dir.resolve()
-    except OSError:
+    except (OSError, RuntimeError):
         return
     # Skip when run_dir already lives under ~/.duet/runs/<slug>/ (the
     # unwritable-cwd fallback already landed there) — registering would
@@ -6818,7 +6832,7 @@ def _register_run_in_home_index(run_dir: pathlib.Path,
         return  # paranoia: empty slug
     link = home_runs / slug / run_dir.name
     try:
-        link.parent.mkdir(parents=True, exist_ok=True)
+        _mkdir_artifact_dir(link.parent)
         if link.is_symlink():
             try:
                 target = pathlib.Path(os.readlink(link))
@@ -8338,7 +8352,7 @@ def _default_list_paths() -> list[pathlib.Path]:
               pathlib.Path.cwd() / ".duet" / "runs"):
         if p.is_dir():
             paths.append(p)
-    home = pathlib.Path.home() / ".duet" / "runs"
+    home = _duet_home() / "runs"
     if home.is_dir():
         # Each subdir under ~/.duet/runs/ is a slug like "Users-volkan-…".
         for slug in sorted(home.iterdir()):
@@ -9170,7 +9184,7 @@ def _save_feedback_locked(run_dir: pathlib.Path, state: dict,
         return "saved locally; central collection is disabled"
     try:
         destination = _metrics_root() / "feedback"
-        destination.mkdir(parents=True, exist_ok=True, mode=0o700)
+        _mkdir_artifact_dir(destination, mode=0o700)
         write_text_atomic(destination / (record["id"] + ".json"), payload)
     except OSError:
         return "saved locally; central feedback storage is unavailable"
