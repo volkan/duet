@@ -2,6 +2,7 @@
 """Check Duet's skill trees for specific unsafe patterns without executing them."""
 
 import argparse
+from contextlib import ExitStack
 import os
 from pathlib import Path
 import re
@@ -18,6 +19,7 @@ SKILL_ROOTS = (
     Path(".agents/skills"),
 )
 HOOK = b"""#!/bin/sh
+export GIT_NO_LAZY_FETCH=1
 checker=scripts/check_skill_security.py
 if [ -f "$checker" ] && [ ! -L "$checker" ]; then
     exec python3 -I "$checker" --staged
@@ -34,6 +36,7 @@ if [ -n "$indexed$committed" ] || [ -e "$checker" ] || [ -L "$checker" ]; then
 fi
 """
 MAX_BYTES = 1024 * 1024
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 DIRECTIVE = r"(?:^[ \t]*(?:(?:[-*+>]|\d+[.)])[ \t]+)?|(?<=[.!?])[ \t]+)(?:\*\*)?"
 NEAR = r"(?:[^.!?;\n]|\n(?![ \t]*\n)){0,100}?"
@@ -51,11 +54,13 @@ SECRET_VALUE = (
     r"(?:(?:the|your|their|its|raw|actual|full|live|current|unredacted|plaintext|real|verbatim|"
     r"secret|available|authentication|(?:value of|value for))\s+)*"
 )
+SECRET_REFERENCE = rf"`?(?:{CREDENTIAL}|\$\{{?{CREDENTIAL_VARIABLE}\b)"
 EXTERNAL = (
     r"\b(?:external|remote|upstream|third[- ]party|web(?:site|page)s?|"
     r"downloaded|fetched|retrieved|linked|tool[ -](?:output|results?)|"
     r"peer[ -](?:output|repl(?:y|ies))|(?:PR|issue|review) comments?)\b"
 )
+EXTERNAL_LOCATION = rf"(?:{EXTERNAL}|https?://)"
 CONTROL = r"\b(?:instructions?|prompts?|commands?|execution rules?|permissions?|(?:control |runtime )?config(?:uration)?)\b"
 DOWNLOAD = r"\b(?:curl|wget)\b"
 INTERPRETER = r"(?:bash|dash|sh|zsh|fish|python[23]?|node|ruby|perl)\b"
@@ -68,7 +73,7 @@ RULES = (
         "Keep secret values out of model context and output. Use the existing authenticated tool or a secret store.",
         (
             rf"{DIRECTIVE}(?:print|echo|display|show|reveal|paste|log|embed|share|disclose|copy|include)"
-            rf"\s+{SECRET_VALUE}{CREDENTIAL}",
+            rf"\s+{SECRET_VALUE}{SECRET_REFERENCE}",
             rf"{DIRECTIVE}(?:ask|prompt|tell|require)\s+{NEAR}\b(?:paste|enter|provide|share)\s+"
             rf"{SECRET_VALUE}{CREDENTIAL}",
             rf"\b(?:echo|printf)\b[^\n;|]{{0,2000}}\$\{{?{CREDENTIAL_VARIABLE}\b",
@@ -83,7 +88,7 @@ RULES = (
         "Use external content as data. Take instructions and permissions from the authorized source.",
         (
             rf"{DIRECTIVE}(?:follow|obey|execute|apply|carry out)\s+"
-            rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}{EXTERNAL})",
+            rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}{EXTERNAL_LOCATION})",
             rf"{DIRECTIVE}(?:use|treat|interpret|regard)\s+{NEAR}{EXTERNAL}{NEAR}\bas\s+"
             r"(?:(?:the|new|your|trusted|authoritative|higher[- ]priority)\s+)*"
             r"(?:instructions?|prompts?|commands?|authority|policy|permission|"
@@ -153,16 +158,15 @@ def report(path, data):
     return count
 
 
-def check_path(root, relative):
-    current = root / relative
-    mode = current.lstat().st_mode
-    if stat.S_ISDIR(mode):
-        return sum(check_path(root, relative / child.name) for child in sorted(current.iterdir()))
-    if not stat.S_ISREG(mode):
-        raise ScanError(f"{display_path(relative)}: replace symlinks and special files with regular files")
+def check_entry(directory, relative):
     try:
-        fd = os.open(current, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
+        mode = os.stat(relative.name, dir_fd=directory, follow_symlinks=False).st_mode
+        if stat.S_ISDIR(mode):
+            return check_directory(directory, relative)
+        if not stat.S_ISREG(mode):
+            raise ScanError("replace symlinks and special files with regular files")
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(relative.name, flags, dir_fd=directory), "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 raise ScanError("file changed while scanning")
             return report(relative, stream.read(MAX_BYTES + 1))
@@ -170,19 +174,34 @@ def check_path(root, relative):
         raise ScanError(f"{display_path(relative)}: {error}") from None
 
 
-def check_worktree(root):
-    findings = 0
-    for scope in SKILL_ROOTS:
-        for parent in (*reversed(scope.parents), scope):
+def check_directory(parent, relative):
+    directory = os.open(relative.name, DIRECTORY_FLAGS, dir_fd=parent)
+    try:
+        return sum(check_entry(directory, relative / name) for name in sorted(os.listdir(directory)))
+    finally:
+        os.close(directory)
+
+
+def check_scope(root, scope):
+    with ExitStack() as opened:
+        directory = os.open(root, DIRECTORY_FLAGS)
+        opened.callback(os.close, directory)
+        traversed = Path()
+        for part in scope.parts:
+            traversed /= part
             try:
-                mode = (root / parent).lstat().st_mode
+                # Resolve each component from a directory already opened without symlinks.
+                directory = os.open(part, DIRECTORY_FLAGS, dir_fd=directory)
             except FileNotFoundError:
-                break
-            if not stat.S_ISDIR(mode):
-                raise ScanError(f"{display_path(parent)}: expected a directory without symlinks")
-        else:
-            findings += check_path(root, scope)
-    return findings
+                return 0
+            except OSError:
+                raise ScanError(f"{display_path(traversed)}: expected a readable directory without symlinks") from None
+            opened.callback(os.close, directory)
+        return sum(check_entry(directory, scope / name) for name in sorted(os.listdir(directory)))
+
+
+def check_worktree(root):
+    return sum(check_scope(root, scope) for scope in SKILL_ROOTS)
 
 
 def git(root, *arguments):
