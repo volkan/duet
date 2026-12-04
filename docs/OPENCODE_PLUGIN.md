@@ -161,20 +161,26 @@ Only high, xhigh, and max add prompt guidance.
 Report this limit without choosing another model or changing the requested effort.
 
 For an explicit v2 peer model, inspect its resolved variants before launch.
-Run both commands from the peer's effective cwd with the run's configuration and environment.
-Use the same matching local server for both commands:
+Run both commands from the peer's effective cwd.
+Use the same matching local service for both commands. `opencode models` can
+start its configured background service:
 
 ```sh
 opencode models
 opencode api model.list --param "location[directory]=$PWD"
 ```
 
-For an explicit matching local server, pass `--server` to both commands.
+The request location must be the peer's cwd. The service's provider and model
+configuration and model-affecting startup environment must match the peer's.
+This includes `OPENCODE_CONFIG_CONTENT` and other environment settings. A running
+service does not inherit later CLI environment overrides. If you cannot verify
+the settings match, report support as unknown and preserve the requested effort.
 Use the model list for discovery. Forward an exact requested ID even when discovery omits it.
 In the API response's `data` array, match `providerID` and `id`, then read `variants[].id`.
 Use only the resolved `variants[].id` values to determine supported effort levels.
-If no matching server is available, the API command is unavailable, the response is empty,
-or the model or its variant list cannot be resolved, report that support is unknown.
+If no matching service is available, the API command is unavailable, `data` is empty,
+the model is absent, or `variants` is missing or not an array, report that support is unknown.
+A returned `variants: []` means no named effort values are supported.
 Preserve the requested selection.
 Ask the user before launching without the requested level. These discovery commands are for v2 only.
 

@@ -32,8 +32,9 @@ install duet-cli`, `uv tool install duet-cli`, or `make install` from a clone.
 
 Choose the workflow from the user's request:
 
-- **Review only.** For a review or second opinion without edits, use two
-  reviewers. Preserve the requested backends and models. The Codex-only
+- **Review only.** A request such as "review this change" uses two read-only
+  reviewers. If the user has not selected a pair, ask which peers to use
+  before launch. Preserve any backends or models already named. The Codex-only
   example below needs one signed-in Codex CLI. Apply each backend's native
   read-only controls. If a requested backend cannot enforce a required
   restriction, report that limit before launch.
@@ -204,10 +205,12 @@ URLs, ask the user for a source checkout or the file.
 - The partner speaks first (in a config file, the second agent in `agents`); put
   the opening agent there. Exception: the `codex-review` recipe, whose lead
   speaks first.
-- Use `--task @FILE` for a brief with a diff or other context. On a fresh
-  run, each peer receives the original brief on its first turn. The second
-  speaker also gets the latest peer reply. Released CLIs through 0.2.30 send
-  the brief directly only to the opening peer. Leave secrets out of the brief.
+- Use `--task @FILE` for a brief with a diff or other context. When starting
+  without `--continue`, each new session receives the selected brief on its
+  first turn. A new second speaker also gets the latest peer reply.
+  `--continue` sends its continuation prompt to the opening speaker.
+  Released CLIs through 0.2.30 send the brief directly only to the opener.
+  Leave secrets out of the brief.
 - Label claims `L1`, `L2`, and so on: every release accepts that form; older
   releases drop a findings block with any other ID.
 
@@ -454,21 +457,25 @@ Report this effort limit without inventing a model or changing the requested eff
 
 When the user requests effort for an explicit OpenCode v2 model, check its
 resolved variants before launch. Run both commands from the peer's working
-directory against the same local OpenCode server, with the peer's configuration
-and environment. The first command waits for the model providers to load.
+directory against the same local OpenCode service. The first command loads
+the model providers and can start the configured background service.
 
 ```sh
 opencode models
 opencode api model.list --param "location[directory]=$PWD"
 ```
 
-To select a specific local server, pass `--server <local-url>` to both commands.
-Match `providerID` and `id` in the API's `data` array. Use only that model's
-`variants[].id` values to determine supported effort levels. If the matching
-server, API, model entry, or variant list is unavailable, report support as
-unknown and preserve the requested selection. A missing model in discovery
-does not override an exact user request. Ask before launching without the
-requested level. These commands apply to OpenCode v2.
+Use the result only when the service and peer use the same provider and model
+settings. A running service keeps its startup environment. If the peer has
+different model overrides in `OPENCODE_CONFIG_CONTENT`, or you cannot verify
+a match, report support as unknown and preserve the user's selection.
+
+Match `providerID` and `id` in the API's `data` array. Use only that entry's
+`variants[].id` values. A returned `variants: []` lists no named effort
+levels. If the API is unavailable, the model is missing, or `variants` is
+absent or not an array, report support as unknown. Preserve exact model
+requests and ask before launching without the requested level. These commands
+apply to OpenCode v2.
 
 If resolved variants exclude the requested level, or a turn fails with
 `Variant unavailable for <provider/model>: <level>`, stop and report the

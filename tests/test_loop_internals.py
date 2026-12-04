@@ -92,6 +92,27 @@ class TestLoopInternals(unittest.TestCase):
                 self.assertNotIn("printf %s", messages[1])
                 self.assertEqual(messages[2:], later_replies[:2])
 
+    def test_explicit_kickoff_keeps_resumed_peer_handoff_to_the_latest_reply(self) -> None:
+        kickoff = "Review claim alpha."
+        session_id = "00000000-0000-4000-8000-000000000001"
+        first_reply = "I found evidence for claim alpha."
+        parser = duet._build_arg_parser()
+        args = parser.parse_args([
+            "--cwd", str(self.root), "--runs-dir", str(self.root / "runs"),
+            "--turns", "2", "--kickoff", kickoff, "--resume-claude", session_id,
+            "--no-metrics",
+        ])
+        cfg = duet._build_cfg_from_cli(args, parser, {})
+        with mock.patch.object(duet, "call_agent",
+                               side_effect=[first_reply, "Done."]) as call:
+            state = duet.run_duet(cfg)
+
+        self.assertEqual(state["turns_used"], 2)
+        self.assertEqual(
+            [(entry.args[0].session_id, entry.args[1]) for entry in call.call_args_list],
+            [(None, kickoff), (session_id, first_reply)],
+        )
+
     def test_forced_handoff_to_a_fresh_agent_keeps_human_feedback_separate(self) -> None:
         cfg = self._config(task="Review claim alpha.", max_turns=1)
         first_reply = "Review claim beta instead."

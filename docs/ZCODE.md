@@ -285,8 +285,9 @@ ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/absolute/path/to/that/zcode/installation/pro
 
 Use the public JSON catalog from the installation that runs headless calls. A PATH CLI never borrows the desktop installation's catalog.
 ZCode’s headless CLI takes the combined role and partner message in one
-`--prompt` argument. The size limit depends on the operating system and the
-other arguments and environment. If the OS rejects the argument size, Duet
+`--prompt` argument. For a fresh second ZCode peer, the original brief and latest
+reply count together toward its size limit. The limit depends on the operating
+system and the other arguments and environment. If the OS rejects the argument size, Duet
 reports an agent error. Shorten the prompt or select a peer that can use stdin.
 
 

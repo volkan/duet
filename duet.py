@@ -42,9 +42,10 @@ Each agent keeps its own session across turns:
     the JSONL event stream. Reasoning rides `--variant` on v1 and the
     `model#variant` form on v2; the CLI major version is probed once per run.
 
-Transcript is always logged to runs/<ts>/transcript.md for humans, but each
-prompt sent to an agent is just the latest counterpart message — keeping
-prompts small and letting each side rely on its own session memory.
+Duet logs the transcript to runs/<ts>/transcript.md. When a new run starts
+from an explicit task or kickoff, Duet includes that context with the latest
+peer handoff on a fresh agent's first turn after the opener. Subsequent
+handoffs use the latest peer reply and rely on each agent's session memory.
 
 Stdlib only. Python 3.9+.
 """

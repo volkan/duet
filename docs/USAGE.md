@@ -152,8 +152,9 @@ and paste the command and output.
 
 In a fresh run with two new sessions, Duet sends the selected opening brief
 to both peers on their first turns. The second peer also receives the first
-peer's reply. Later turns use the latest handoff. Published releases through
-0.2.30 sent the brief directly to the opening peer only.
+peer's reply. A `--continue` run sends its continuation kickoff to the opening
+peer. Later turns use the latest handoff.
+Published releases through 0.2.30 sent the brief directly to the opening peer only.
 
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.
@@ -342,8 +343,10 @@ then invoke `/duet` in Claude Code, `$duet` in Codex, or ask OpenCode or ZCode
 to use the `duet` skill. The [installation and upgrade guide](INSTALLATION.md)
 covers prerequisites, manual installation, updates, and migration.
 
-The shared skill runs the `duet` CLI from PATH. For findings only, follow
-[Review only](#review-only). To review and fix with Codex in both roles, use
+The shared skill runs the `duet` CLI from PATH. A named change review defaults
+to read-only. The skill asks which peers to use if no pair is specified, and
+honors a named pair. For findings only, follow [Review only](#review-only).
+To review and fix with Codex in both roles, use
 the [`codex-review` recipe](#codex-only-review). For custom pairings, install
 the selected backends.
 
@@ -1118,7 +1121,7 @@ Use `--list` to triage ("which runs are still alive?") and `--status <run-id>` t
 ## How session memory works
 
 - **Resume flag placement**: `--resume-claude` and `--resume-codex` normalize the run into the corresponding handoff workflow instead of depending on whichever slot the flags happened to use. Claude resume is normalized to `claude-lead` because duet asks Claude for the latest message before the loop. Codex resume is normalized to `codex-partner`, retaining its prior context. The recipe determines speaking order as described under [Codex-only review](#codex-only-review). If the backend was already in that conventional slot, duet preserves its role; if duet has to move/create it, the slot default role is used (`planner` for lead, `coder` for partner). Model selection stays with the declared agent before normalization; see [`--lead-model` and `--partner-model`](#cli-flags).
-- **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. Each turn sends only the partner's latest message, so Claude keeps the full thread in its session.
+- **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. In a fresh run with two new sessions, both peers receive the opening brief as described above. Later turns receive the latest handoff. Claude keeps its thread in its session.
 - **Codex**: first call is `codex exec`. Duet then scans Codex's stderr for a `session id: <uuid>` line and persists the UUID to both the live `Agent` and `state.json`. Subsequent calls are `codex exec resume <uuid>` when a UUID was captured (parallel Codex sessions sharing the cwd are safe in this mode — Codex looks the session up by id, not recency). When no UUID was captured (older Codex builds, parser regressions, or continuing an older run that pre-dates UUID parsing), duet falls back to `codex exec resume --last` in the same `--cd`, which is keyed on "most recent in cwd". **In the `--last` fallback mode, don't run other codex sessions in that cwd while a duet is running** — they'd compete for recency. For `codex`/`codex` peers sharing one effective cwd, duet is stricter: Duet rejects a cwd-keyed resume before the call. If a first call returns a reply without a UUID, Duet saves the reply for diagnosis and records `setup_error`. The unsafe session handle is discarded. `--worktree` gives one duet Codex peer its own cwd; in fallback mode a parallel Codex session inside that same worktree can still race.
 - **Gemini**: each call uses `gemini -p ... --output-format json`, and resumes with `gemini --resume <session_id> -p ...`. Duet requires JSON output with `session_id`; if the installed Gemini CLI omits it, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
 - **Antigravity**: Duet reads the conversation UUID and reply from a successful JSON stream result. Use `--continue` with the original plan setting and the local receipt Duet stores under `~/.duet/agy-sessions/`. A dry run creates no receipt. Start a fresh run if the receipt is missing or if you need to change the plan setting.
