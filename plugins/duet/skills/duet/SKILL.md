@@ -452,27 +452,23 @@ native reasoning and Duet prints a note. Only high, xhigh, and max add prompt
 guidance.
 Report this effort limit without inventing a model or changing the requested effort.
 
-When the user requests effort for an explicit OpenCode v2 peer model, inspect
-its resolved variants before launch. Run `opencode models --standalone` from
-the peer's effective cwd with the same configuration and environment as the run.
-Use the list for discovery; a missing ID does not override the exact-ID rule above.
-Read the resolved model metadata with:
+When the user requests effort for an explicit OpenCode v2 model, check its
+resolved variants before launch. Run both commands from the peer's working
+directory against the same local OpenCode server, with the peer's configuration
+and environment. The first command waits for the model providers to load.
 
 ```sh
-opencode api --standalone model.list --param 'location[directory]=<absolute-peer-cwd>'
+opencode models
+opencode api model.list --param "location[directory]=$PWD"
 ```
 
-In the response's `data` array, match `providerID` and `id`, then read `variants[].id`.
-These variants include provider handling, budget-derived levels, and configured overrides.
-If the installed CLI lacks this API command, or the response has an empty `data`
-array, report that discovery is unavailable.
-OpenCode v2.3.0 caches its catalog in the database; `cache/models.json` can be a stale legacy file.
-Use `https://models.dev/api.json` only as supplementary metadata for the exact provider and model.
-Its `reasoning_options` is an array; select the object with `type: "effort"` and read `values`.
-For example, `zai-coding-plan/glm-5.3` lists `low`, `high`, and `max`.
-Missing catalog effort values do not prove that a resolved variant is unavailable.
-If discovery cannot establish support, report it as unknown and preserve the requested selection.
-Ask the user before launching without the requested level. Do not apply v2 discovery commands to v1.
+To select a specific local server, pass `--server <local-url>` to both commands.
+Match `providerID` and `id` in the API's `data` array. Use only that model's
+`variants[].id` values to determine supported effort levels. If the matching
+server, API, model entry, or variant list is unavailable, report support as
+unknown and preserve the requested selection. A missing model in discovery
+does not override an exact user request. Ask before launching without the
+requested level. These commands apply to OpenCode v2.
 
 If resolved variants exclude the requested level, or a turn fails with
 `Variant unavailable for <provider/model>: <level>`, stop and report the

@@ -161,25 +161,21 @@ Only high, xhigh, and max add prompt guidance.
 Report this limit without choosing another model or changing the requested effort.
 
 For an explicit v2 peer model, inspect its resolved variants before launch.
-Run discovery from the peer's effective cwd with the run's configuration and environment:
+Run both commands from the peer's effective cwd with the run's configuration and environment.
+Use the same matching local server for both commands:
 
 ```sh
-opencode models --standalone
-opencode api --standalone model.list --param 'location[directory]=<absolute-peer-cwd>'
+opencode models
+opencode api model.list --param "location[directory]=$PWD"
 ```
 
+For an explicit matching local server, pass `--server` to both commands.
 Use the model list for discovery. Forward an exact requested ID even when discovery omits it.
 In the API response's `data` array, match `providerID` and `id`, then read `variants[].id`.
-Resolved variants include provider handling, budget-derived levels, and configured overrides.
-If the installed CLI lacks this API command or the response has an empty `data` array,
-report that discovery is unavailable.
-OpenCode v2.3.0 [caches its catalog in the database](https://github.com/anomalyco/opencode/blob/v2.3.0/packages/core/src/models-dev.ts#L531-L575).
-Thus, `cache/models.json` can be a stale legacy file.
-The [models.dev API](https://models.dev/api.json) supplies supplementary metadata for the exact provider and model.
-Its `reasoning_options` array can contain an object with `type: "effort"` and a `values` list.
-For example, `zai-coding-plan/glm-5.3` lists `low`, `high`, and `max`.
-Missing catalog values do not prove that resolved variants are unavailable.
-Report unknown support when discovery is inconclusive. Preserve the requested selection.
+Use only the resolved `variants[].id` values to determine supported effort levels.
+If no matching server is available, the API command is unavailable, the response is empty,
+or the model or its variant list cannot be resolved, report that support is unknown.
+Preserve the requested selection.
 Ask the user before launching without the requested level. These discovery commands are for v2 only.
 
 If resolved variants exclude the level, or a turn fails with `Variant unavailable`, report the resolved variant IDs.
