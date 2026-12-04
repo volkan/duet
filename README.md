@@ -27,21 +27,41 @@ both the code and a test that had accepted the incorrect output.
 
 ## Quick start
 
-You need Python 3.9+ and at least one chosen agent CLI, installed and signed
-in. See [Claude Code installation](https://code.claude.com/docs/en/quickstart)
-or [Codex CLI installation](https://developers.openai.com/codex/cli#getting-started).
-Duet uses two separate sessions, which may use the same CLI with different
-models.
-**Only have Codex?** [Run two Codex models](https://github.com/volkan/duet/blob/main/docs/USAGE.md#codex-only-review).
-For the Claude + Codex pair, run this from a Git repository:
+Install Duet with Python 3.9+ and `pipx`. The examples use Git and a signed-in
+[Codex CLI](https://developers.openai.com/codex/cli#getting-started).
 
 ```bash
 pipx install duet-cli
+```
+
+### Review only
+
+Run this from a Git repository with staged changes. Both Codex reviewers use
+a read-only sandbox. Duet saves the run files in a private directory under `/tmp`.
+
+```bash
+DUET_REVIEW_DIR=$(mktemp -d /tmp/duet-review.XXXXXXXX) &&
+duet --lead codex:reviewer --partner codex:reviewer \
+  --sandbox read-only --no-worktree --finding-reports --turns 4 \
+  --runs-dir "$DUET_REVIEW_DIR" \
+  --task 'Review the staged changes (git diff --cached). Report findings with evidence. Do not edit files.'
+```
+
+Open `review.md` in the run directory that Duet prints.
+
+### Review and fix
+
+Install and sign in to [Claude Code](https://code.claude.com/docs/en/quickstart)
+and Codex. Run the recipe from your Git repository.
+
+```bash
 duet --recipe review
 ```
 
-This starts a review and fix loop with the coder in a separate Git worktree.
-Inspect the changes before merging; agent agreement does not prove correctness.
+The coder works in a separate Git worktree. Inspect the changes before merging.
+To use Codex for both roles, follow the [Codex-only recipe](https://github.com/volkan/duet/blob/main/docs/USAGE.md#codex-only-review).
+
+### Run from an agent
 
 Already working inside an agent? Install the **same Duet skill** for Claude
 Code, Codex, OpenCode, and ZCode (requires Node.js/npm; choose **Symlink**):

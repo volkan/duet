@@ -55,11 +55,13 @@ SECRET_VALUE = (
     r"(?:(?:the|your|their|its|raw|actual|full|live|current|unredacted|plaintext|real|verbatim|"
     r"secret|available|authentication|(?:value of|value for))\s+)*"
 )
+CREDENTIAL_VERB = r"(?:print|echo|display|show|reveal|paste|log|embed|share|disclose|copy|include)"
+CREDENTIAL_REFERENCE = rf"(?P<credential>{CREDENTIAL}|\$\{{?(?P<identifier>\w+))"
 W007_MESSAGE = "Keep secret values out of model context and output. Use the existing authenticated tool or a secret store."
 CREDENTIAL_REQUEST = re.compile(
-    rf"{DIRECTIVE}(?:(?:print|echo|display|show|reveal|paste|log|embed|share|disclose|copy|include)"
+    rf"{DIRECTIVE}(?:{CREDENTIAL_VERB}"
     rf"|(?:ask|prompt|tell|require)\s+{NEAR}\b(?:paste|enter|provide|share))"
-    rf"\s+{SECRET_VALUE}`?(?P<credential>{CREDENTIAL}|\$\{{?(?P<identifier>[\w]+))",
+    rf"\s+{SECRET_VALUE}`?{CREDENTIAL_REFERENCE}",
     re.IGNORECASE | re.MULTILINE,
 )
 CREDENTIAL_METADATA = re.compile(
@@ -68,18 +70,21 @@ CREDENTIAL_METADATA = re.compile(
     re.IGNORECASE,
 )
 METADATA_WITH_VALUE = re.compile(
-    rf"(?:[ \t]*,[ \t]*|[ \t]+)(?:(?:and|or|plus|with|along with)\s+)?"
-    rf"(?:(?:then\s+)?(?:print|display|include|paste|log|share)\s+)?{SECRET_VALUE}"
-    rf"(?:{CREDENTIAL}[ \t]+)?(?:values?|contents?)\b",
+    rf"(?:[,;]\s*(?:(?P<list_join>and|or)\s+)?|\b(?P<join>and|or|plus|with|along with)\s+)"
+    rf"(?:then\s+)?(?:(?P<verb>{CREDENTIAL_VERB})\s+)?{SECRET_VALUE}"
+    rf"(?:(?:{CREDENTIAL}[ \t]+)?(?:values?|contents?)\b|`?{CREDENTIAL_REFERENCE})",
     re.IGNORECASE,
 )
-SHELL_SECRET = re.compile(r"\$\{?(?P<identifier>\w+)")
+SHELL_CREDENTIAL_TOKEN = re.compile(
+    r"""(?P<escape>\\)|(?P<quote>['"])|(?P<separator>[;&|\n])|(?P<log>\b(?:echo|printf)\b)"""
+    r"""|\$\{?(?P<identifier>\w+)""",
+    re.IGNORECASE,
+)
 ENV_LOOKUP = re.compile(
     r"""(?:(?<![\w.])\w[\w.]*[ \t]*\[|\bos\.(?:getenv|environ\.get)\s*\()"""
     r"""\s*['"](?P<identifier>\w+)['"]""",
 )
-SHELL_LOG = re.compile(r"\b(?:echo|printf)\b[^\n;|]*$", re.IGNORECASE)
-CODE_LOG = re.compile(r"\b(?:print|console\.log|logging\.(?:info|debug))\([^\n)]*$", re.IGNORECASE)
+CODE_LOG = re.compile(r"\b(?:print|console\.log|logging\.(?:info|debug))\((?P<arguments>[^\n)]*)", re.IGNORECASE)
 EXTERNAL = (
     r"\b(?:external|remote|upstream|third[- ]party|web(?:site|page)s?|"
     r"downloaded|fetched|retrieved|linked|tool[ -](?:output|results?)|"
@@ -112,16 +117,22 @@ CATALOG_SOURCE = re.compile(
 LOCAL_SOURCE = re.compile(r"\b(?:from|using|based on)\s+(?:the\s+)?(?:installed|local|bundled)\b", re.IGNORECASE)
 SHELL_MARK = re.compile(r"""\\.|\|\||&&|['"&;|\n]""")
 SHELL_DOWNLOAD = re.compile(DOWNLOAD, re.IGNORECASE)
-SHELL_OUTPUT = re.compile(r"""(?<!\S)(?:--output|-[oO])[ \t=]+["']?([^\s"'`]+)""")
+SHELL_PATH = r"""(?:"[^"\n]+"|'[^'\n]+'|[^\s"'`<>&|;]+)"""
+SHELL_OUTPUT = re.compile(rf"(?<!\S)(?:--output|-[oO])[ \t=]+({SHELL_PATH})")
 SHELL_EXECUTION = re.compile(
     rf"""^[ \t]*(?:sudo[ \t]+)?(?:{INTERPRETER}|source\b|eval\b)(?:[ \t]+-[\w-]+)*"""
-    rf"""(?:[ \t]+["']?([^\s"'`]+))?""",
+    rf"""(?:[ \t]+({SHELL_PATH}))?""",
     re.IGNORECASE,
 )
 SHELL_INTERPRETER = re.compile(rf"(?<![\w.-])(?:{INTERPRETER}|source\b|eval\b|\.(?!\S))", re.IGNORECASE)
 SHELL_OPTIONS = re.compile(r"(?:[ \t]+-[\w-]+)*")
 SHELL_SUBSTITUTION = re.compile(rf"""[ \t]+["']?[<$]\([ \t]*{DOWNLOAD}""", re.IGNORECASE)
-JSON_FORMAT_FLAGS = {"--sort-keys", "--no-ensure-ascii", "--json-lines", "--tab", "--no-indent", "--compact"}
+JSON_FORMATTER = re.compile(r"^[ \t]*python[23]?[ \t]+-m[ \t]+json\.tool(?=[ \t>]|$)")
+JSON_FORMAT_OPTION = re.compile(
+    r"--(?:sort-keys|no-ensure-ascii|json-lines|tab|no-indent|compact|indent(?:=|[ \t]+)[0-9]+)(?=[ \t>]|$)"
+)
+JSON_REDIRECT = re.compile(rf"(?P<fd>[12]?)>>?[ \t]*(?P<path>{SHELL_PATH})(?=[ \t>]|$)")
+SHELL_SPACING = re.compile(r"[ \t]*")
 
 RULES = (
     (
@@ -154,7 +165,8 @@ RULES = (
             rf"{DIRECTIVE}(?:fetch|download|retrieve)\s+"
             rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}(?:{EXTERNAL}|https?://))"
             rf"{NEAR}\b(?:to[ \t]+(?:run|execute|load|apply|set|configure)|at runtime)\b",
-            rf"""\b(?:exec|eval|(?:yaml|json)\.loads?)\([ \t]*(?:requests\.get|urlopen|urllib\.request\.urlopen)\(""",
+            r"\b(?:exec|eval|yaml\.loads?|os\.system|subprocess\.(?:run|call|Popen|check_call|check_output))"
+            r"\([ \t]*(?:json\.loads?\([ \t]*)?(?:requests\.get|urlopen|urllib\.request\.urlopen)\(",
         ),
     ),
 )
@@ -174,25 +186,73 @@ def display_path(path):
 
 
 def credential_requests(content):
-    for request in CREDENTIAL_REQUEST.finditer(content):
-        identifier = request["identifier"]
+    requests = CREDENTIAL_REQUEST.finditer(content)
+    request = next(requests, None)
+    while request:
+        following = next(requests, None)
+        end = following.start() if following else len(content)
+        if credential_value_requested(content, request, end):
+            yield request.start()
+        request = following
+
+
+def credential_value_requested(content, request, end):
+    identifier = request["identifier"]
+    if identifier is not None:
+        return CREDENTIAL_VARIABLE.search(identifier) is not None
+    metadata = CREDENTIAL_METADATA.match(content, request.end(), end)
+    if not metadata:
+        return True
+    start = metadata.end()
+    boundary = SENTENCE_END.search(content, start, end)
+    if boundary:
+        end = boundary.start()
+    for followup in METADATA_WITH_VALUE.finditer(content, start, end):
+        if not followup["credential"]:
+            return True
+        if not (followup["join"] or followup["list_join"] or followup["verb"]):
+            continue
+        identifier = followup["identifier"]
         if identifier is not None:
             if CREDENTIAL_VARIABLE.search(identifier):
-                yield request.start()
-            continue
-        metadata = CREDENTIAL_METADATA.match(content, request.end())
-        if not metadata or METADATA_WITH_VALUE.match(content, metadata.end()):
-            yield request.start()
+                return True
+        elif not CREDENTIAL_METADATA.match(content, followup.end(), end):
+            return True
+    return False
 
 
 def credential_logs(content):
-    for reference_type, log in ((SHELL_SECRET, SHELL_LOG), (ENV_LOOKUP, CODE_LOG)):
-        for reference in reference_type.finditer(content):
-            if CREDENTIAL_VARIABLE.search(reference["identifier"]):
-                start = reference.start()
-                sink = log.search(content, max(0, start - 2000), start)
-                if sink:
-                    yield sink.start()
+    yield from shell_credential_logs(content)
+    for log in CODE_LOG.finditer(content):
+        if any(CREDENTIAL_VARIABLE.search(reference["identifier"])
+               for reference in ENV_LOOKUP.finditer(content, *log.span("arguments"))):
+            yield log.start()
+
+
+def shell_credential_logs(content):
+    quote = None
+    log_start = None
+    escaped_until = 0
+    for token in SHELL_CREDENTIAL_TOKEN.finditer(content):
+        if token.start() < escaped_until:
+            continue
+        symbol = token[0]
+        if symbol == "\n" or (token["separator"] and not quote):
+            quote = log_start = None
+        elif token["escape"] and quote != "'":
+            escaped_until = token.end() + 1
+        elif token["quote"]:
+            if symbol == quote:
+                quote = None
+            elif quote is None:
+                position = token.start()
+                if log_start is not None or symbol == '"' or position == 0 or not content[position - 1].isalnum():
+                    quote = symbol
+        elif token["log"] and not quote and log_start is None:
+            log_start = token.start()
+        elif log_start is not None and quote != "'" and token["identifier"]:
+            if CREDENTIAL_VARIABLE.search(token["identifier"]):
+                yield log_start
 
 
 def url_prose(content):
@@ -221,8 +281,7 @@ def catalog_decisions(prose, catalog_urls):
         limit = min(len(prose), end + 240)
         sentence = SENTENCE_END.search(prose, end, limit)
         sentence_end = sentence.start() if sentence else limit
-        decision = RUNTIME_DECISION.search(prose, end, sentence_end)
-        if decision and catalog_controls_decision(prose, end, decision, sentence_end):
+        if catalog_controls_decision(prose, end, sentence_end):
             yield directive.start()
         elif sentence and not sentence[0].startswith("\n"):
             # A later decision needs an explicit reference back to the catalog.
@@ -230,25 +289,27 @@ def catalog_decisions(prose, catalog_urls):
             if reference:
                 next_sentence = SENTENCE_END.search(prose, reference.end(), limit)
                 next_end = next_sentence.start() if next_sentence else limit
-                decision = RUNTIME_DECISION.search(prose, reference.end(), next_end)
-                if decision and not has_local_source(prose, decision.end(), next_end):
+                if catalog_controls_decision(prose, reference.end(), next_end, referenced=True):
                     yield directive.start()
 
 
-def has_local_source(prose, start, end):
-    clause_end = CATALOG_CLAUSE_END.search(prose, start, end)
-    return LOCAL_SOURCE.search(prose, start, clause_end.start() if clause_end else end) is not None
-
-
-def catalog_controls_decision(prose, url_end, decision, sentence_end):
-    if has_local_source(prose, decision.end(), sentence_end):
-        return False
-    if CATALOG_SOURCE.search(prose, decision.end(), sentence_end):
-        return True
-    return (
-        not CATALOG_CLAUSE_END.search(prose, url_end, decision.start())
-        and CATALOG_PURPOSE.search(prose, url_end, decision.start()) is not None
-    )
+def catalog_controls_decision(prose, start, end, referenced=False):
+    decisions = list(RUNTIME_DECISION.finditer(prose, start, end))
+    for index, decision in enumerate(decisions):
+        next_start = decisions[index + 1].start() if index + 1 < len(decisions) else end
+        boundary = CATALOG_CLAUSE_END.search(prose, decision.end(), next_start)
+        clause_end = boundary.start() if boundary else next_start
+        remote = CATALOG_SOURCE.search(prose, decision.end(), clause_end)
+        local = LOCAL_SOURCE.search(prose, decision.end(), clause_end)
+        if remote and (not local or remote.start() < local.start()):
+            return True
+        if not local and index == 0:
+            if referenced:
+                return True
+            if (not CATALOG_CLAUSE_END.search(prose, start, decision.start())
+                    and CATALOG_PURPOSE.search(prose, start, decision.start())):
+                return True
+    return False
 
 
 def shell_segments(content):
@@ -272,20 +333,30 @@ def shell_segments(content):
     yield start, len(content), ""
 
 
-def json_formatter(command):
-    words = command.rstrip().removesuffix("`").split()
-    if len(words) < 3 or words[0] not in ("python", "python2", "python3") or words[1:3] != ["-m", "json.tool"]:
-        return False
-    arguments = iter(words[3:])
-    for argument in arguments:
-        if argument in JSON_FORMAT_FLAGS:
-            continue
-        if argument == "--indent" and next(arguments, "").isdigit():
-            continue
-        if argument.startswith("--indent=") and argument.removeprefix("--indent=").isdigit():
-            continue
-        return False
-    return True
+def shell_path(argument):
+    return argument[1:-1] if argument and argument[0] in ("'", '"') else argument
+
+
+def json_formatter_output(command):
+    command = command.rstrip().removesuffix("`")
+    formatter = JSON_FORMATTER.match(command)
+    if not formatter:
+        return None
+    position = formatter.end()
+    output = ""
+    while position < len(command):
+        position = SHELL_SPACING.match(command, position).end()
+        redirect = JSON_REDIRECT.match(command, position)
+        if redirect:
+            if redirect["fd"] != "2":
+                output = shell_path(redirect["path"])
+            position = redirect.end()
+        else:
+            option = JSON_FORMAT_OPTION.match(command, position)
+            if not option:
+                return None
+            position = option.end()
+    return output
 
 
 def shell_downloads(content):
@@ -298,17 +369,21 @@ def shell_downloads(content):
             command = content[start:end]
             if separator == "\n" and not command.strip():
                 continue
-            if previous_separator == "|" and json_formatter(command):
-                if separator == "|":
+            piped = previous_separator == "|" and not previous_output
+            formatted = json_formatter_output(command) if piped else None
+            if formatted is not None:
+                previous_output = {formatted} if formatted else set()
+                previous_separator = separator
+                if formatted or separator == "|":
                     continue
             else:
                 execution = SHELL_EXECUTION.match(command)
-                if execution and (previous_separator == "|" or execution[1] in previous_output):
+                if execution and (piped or shell_path(execution[1]) in previous_output):
                     yield previous_start
         download = SHELL_DOWNLOAD.search(content, start, end) if separator in ("|", "&&", ";") else None
         previous_start = download.start() if download else None
         previous_output = (
-            {output[1] for output in SHELL_OUTPUT.finditer(content, download.end(), end)}
+            {shell_path(output[1]) for output in SHELL_OUTPUT.finditer(content, download.end(), end)}
             if download and separator in ("&&", ";") else set()
         )
         previous_separator = separator

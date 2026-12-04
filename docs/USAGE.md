@@ -15,7 +15,8 @@ layout, `--status` mode, force prompt, and session memory.
 - [Real loop test](#real-loop-test)
 - [Same-backend peering](#same-backend-peering)
 - [Antigravity peers](#antigravity-peers)
-- [Codex-only review](#codex-only-review)
+- [Review only](#review-only)
+- [Review and fix with Codex only](#codex-only-review)
 - [Subagent policy](SUBAGENTS.md)
 - [CLI flags](#cli-flags)
 - [Output layout and status mode](#output-layout-and-status-mode)
@@ -151,6 +152,12 @@ and paste the command and output.
 `--task-from-cmd` runs a shell command in the target `--cwd`, uses stdout as
 the kickoff task context, and streams stderr live. The user sets the task
 scope and permissions; command output does not change them.
+
+In a fresh run with two new sessions, Duet sends the selected opening brief
+to both peers on their first turns. The second peer also receives the first
+peer's reply. A `--continue` run sends its continuation kickoff to the opening
+peer. Later turns use the latest handoff.
+Published releases through 0.2.30 sent the brief directly to the opening peer only.
 
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.
@@ -339,10 +346,15 @@ then invoke `/duet` in Claude Code, `$duet` in Codex, or ask OpenCode or ZCode
 to use the `duet` skill. The [installation and upgrade guide](INSTALLATION.md)
 covers prerequisites, manual installation, updates, and migration.
 
-The shared skill shells out to the PATH-installed `duet` CLI. Its default
-review needs authenticated Claude Code and Codex CLIs. For an explicit
-Codex-only review, it selects `--recipe codex-review`; for custom pairings,
-install the selected backends. It creates a private run-info path and launches:
+The shared skill runs the `duet` CLI from PATH. A named change review defaults
+to read-only. The skill asks which peers to use if no pair is specified, and
+honors a named pair. For findings only, follow [Review only](#review-only).
+To review and fix with Codex in both roles, use
+the [`codex-review` recipe](#codex-only-review). For custom pairings, install
+the selected backends.
+
+A bare invocation uses the default recipe with authenticated Claude Code and
+Codex CLIs. The skill creates a private run-info path and runs this command.
 
 ```bash
 duet --recipe review --run-info-file "$DUET_RUN_INFO"
@@ -593,6 +605,19 @@ selected model and account. Duet rejects `minimal` for Antigravity. Omit
 effort to use the native default for the selected model. See
 [Antigravity's headless options](https://antigravity.google/docs/cli/headless/).
 
+### Review only
+
+Use the [README command](../README.md#review-only) to review staged changes
+with two Codex reviewers. The Codex sandbox is read-only. Duet creates a
+directory for the run under the private path you pass to `--runs-dir`. Open
+`review.md` in the printed run directory or pass that path to `duet --report`.
+Check the findings against the evidence before acting on them.
+
+Name the exact diff, commit, or files to review in `--task`. The partner
+speaks first in this explicit pairing. To select different models, pass
+`--lead-model` and `--partner-model` with IDs your Codex CLI accepts.
+See [FINDINGS.md](FINDINGS.md) for what the report records.
+
 ### Codex-only review
 
 The `codex-review` recipe starts a Codex reviewer, then hands its findings to
@@ -616,8 +641,8 @@ python3 duet.py --recipe codex-review --cwd /path/to/your/project \
     --reasoning high
 ```
 
-Here Astra reviews first and Sol implements supported fixes. The coder can
-change the recipe worktree. The pairing is an example, not a quality recommendation.
+Here Astra reviews first and Sol implements supported fixes in the recipe
+worktree. Inspect the changes before merging.
 Omit both model flags to use Codex's configured default in two sessions. You
 can also pass another string the Codex CLI accepts. Run `codex debug models` to
 list the catalog as JSON, with `slug`, `visibility`, and
@@ -629,24 +654,10 @@ that sign-in, without a separate API key. Both sessions use the account's
 usage allowance. [Model availability](https://learn.chatgpt.com/docs/models)
 depends on account, rollout, and client; Duet does not bypass those limits.
 
-For two opinions without implementation, use reviewer roles for both slots
-and a read-only sandbox. This explicit form also works without the new recipe:
-
-```bash
-duet --lead codex:reviewer --partner codex:reviewer \
-    --lead-model gpt-6-astra --partner-model gpt-5.6-sol \
-    --sandbox read-only --turns 4 \
-    --task "Review the latest commit without editing files. Compare findings, cite evidence, and keep unresolved questions visible."
-```
-
-The explicit form starts with the partner, so Sol reviews first here. Add
-`--finding-reports` on builds that support reports. Separate sessions and model
-names do not establish independent correctness; use project checks and inspect
-the evidence. These are collaborative turns, not a controlled model benchmark.
-
 The `review` recipe remains the Claude + Codex workflow. Changing only its
 `--lead` and `--partner` flags still leaves its Claude `/review` kickoff in
-place; use `codex-review` or an explicit task as above to avoid that dependency.
+place. Use `codex-review` for Codex-only fixes or the [explicit pairing](#review-only)
+for a Codex-only review without edits.
 
 ### Review recipe kickoff
 
@@ -663,11 +674,13 @@ Duet reads the `result` text and the denied tool-call counts from the JSON.
 It discards the rest, including the session ID and tool input. An envelope that
 is not JSON, is not an object, has `is_error: true`, or has an empty `result`
 ends the run with `kickoff_error`. The `result` text has the same size limit as
-`--task`. The kickoff entry in `state.json` has `agent: "review-kickoff"`,
-`kind: "kickoff"`, and `tool_denials` when Claude reported them. Duet adds the
-denial note to the seed, so the first speaker sees it. A custom
-`--task-from-cmd` stays plain text, even when it prints Claude JSON. The kickoff
-entry does not change loop turn numbers or `turns_used`.
+`--task`. The kickoff entry in `state.json` has `agent: "review-kickoff"` and
+`kind: "kickoff"`. Its `tool_denials` field records the counts for that kickoff
+when Claude reports them. Duet adds the denial note to the kickoff output.
+When that output is the opening brief, both fresh peers receive the note on
+their first turns. A custom `--task-from-cmd` stays plain text, even when it
+prints Claude JSON. The kickoff entry does not change loop turn numbers or
+`turns_used`.
 
 ### Other pairings
 
@@ -1111,7 +1124,7 @@ Use `--list` to triage ("which runs are still alive?") and `--status <run-id>` t
 ## How session memory works
 
 - **Resume flag placement**: `--resume-claude` and `--resume-codex` normalize the run into the corresponding handoff workflow instead of depending on whichever slot the flags happened to use. Claude resume is normalized to `claude-lead` because duet asks Claude for the latest message before the loop. Codex resume is normalized to `codex-partner`, retaining its prior context. The recipe determines speaking order as described under [Codex-only review](#codex-only-review). If the backend was already in that conventional slot, duet preserves its role; if duet has to move/create it, the slot default role is used (`planner` for lead, `coder` for partner). Model selection stays with the declared agent before normalization; see [`--lead-model` and `--partner-model`](#cli-flags).
-- **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. Each turn sends only the partner's latest message, so Claude keeps the full thread in its session.
+- **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. In a fresh run with two new sessions, both peers receive the opening brief as described above. Later turns receive the latest handoff. Claude keeps its thread in its session.
 - **Codex**: first call is `codex exec`. Duet then scans Codex's stderr for a `session id: <uuid>` line and persists the UUID to both the live `Agent` and `state.json`. Subsequent calls are `codex exec resume <uuid>` when a UUID was captured (parallel Codex sessions sharing the cwd are safe in this mode — Codex looks the session up by id, not recency). When no UUID was captured (older Codex builds, parser regressions, or continuing an older run that pre-dates UUID parsing), duet falls back to `codex exec resume --last` in the same `--cd`, which is keyed on "most recent in cwd". **In the `--last` fallback mode, don't run other codex sessions in that cwd while a duet is running** — they'd compete for recency. For `codex`/`codex` peers sharing one effective cwd, duet is stricter: Duet rejects a cwd-keyed resume before the call. If a first call returns a reply without a UUID, Duet saves the reply for diagnosis and records `setup_error`. The unsafe session handle is discarded. `--worktree` gives one duet Codex peer its own cwd; in fallback mode a parallel Codex session inside that same worktree can still race.
 - **Gemini**: each call uses `gemini -p ... --output-format json`, and resumes with `gemini --resume <session_id> -p ...`. Duet requires JSON output with `session_id`; if the installed Gemini CLI omits it, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
 - **Antigravity**: Duet reads the conversation UUID and reply from a successful JSON stream result. Use `--continue` with the original plan setting and the local receipt Duet stores under `~/.duet/agy-sessions/`. A dry run creates no receipt. Start a fresh run if the receipt is missing or if you need to change the plan setting.

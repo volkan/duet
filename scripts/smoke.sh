@@ -47,6 +47,38 @@ printf "fix typo\n" > "$TMPD/stdin-task.txt"
 expect "task @-"                            0 "$DUET" --task @- --dry-run --cwd "$TMPD" < "$TMPD/stdin-task.txt"
 echo "from file" > "$TMPD/t.txt"
 expect "task @file"                          0 "$DUET" --task @"$TMPD/t.txt" --dry-run --cwd "$TMPD"
+expect "fresh reviewer receives the original task and peer reply" 0 python3 - "$DUET_ABS" "$TMPD" <<'PY'
+import os
+import pathlib
+import subprocess
+import sys
+
+duet, tmp = sys.argv[1:]
+root = pathlib.Path(tmp) / "shared-task"
+root.mkdir()
+for backend, body in {
+    "codex": 'case "$*" in *"from file"*) ;; *) exit 1;; esac\n'
+             'printf "Peer reply points at beta.\\n"\n',
+    "claude": 'case " $* " in *" --permission-mode plan "*) ;; *) exit 1;; esac\n'
+              'case "$(cat)" in\n'
+              '  *"### Original task"*"from file"*"### Latest peer handoff"*"Peer reply points at beta."*) ;;\n'
+              '  *) exit 1;;\n'
+              'esac\n'
+              'printf \'{"result":"Reviewed the original task.","session_id":"smoke-review"}\\n\'\n',
+}.items():
+    shim = root / backend
+    shim.write_text("#!/bin/sh\n" + body, encoding="utf-8")
+    shim.chmod(0o755)
+env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"])
+result = subprocess.run(
+    [duet, "--task", "@" + str(pathlib.Path(tmp) / "t.txt"), "--turns", "2",
+     "--lead", "claude:reviewer", "--partner", "codex:coder", "--permission-mode", "plan",
+     "--cwd", str(root), "--runs-dir", str(root / "runs"), "--no-metrics"],
+    env=env, text=True, capture_output=True, timeout=30,
+)
+assert result.returncode == 0, result.stdout + result.stderr
+assert "Reviewed the original task." in result.stdout, result.stdout
+PY
 expect_stdout "task-from-cmd preview"        0 "dry-run: task_from_cmd not executed" "$DUET" --task-from-cmd 'echo hello' --dry-run --cwd "$TMPD"
 expect "task-from-cmd preview cannot write"  0 bash -c '
   "$1" --task-from-cmd "touch unexpected-kickoff; printf seed" --dry-run --cwd "$2" || exit
