@@ -8,7 +8,8 @@ and you get a saved transcript to inspect.
 
 Run **two different models through a single agent harness (CLI)**, such as
 Codex or OpenCode. You can also pair different CLIs, such as Claude Code and
-Codex. Gemini and Copilot are also supported. A native ZCode account can
+Codex. Gemini, Copilot, and [Antigravity](https://github.com/volkan/duet/blob/main/docs/USAGE.md#antigravity-peers)
+are also supported. A native ZCode account can
 provide a [read-only review peer](https://github.com/volkan/duet/blob/main/docs/ZCODE.md).
 [See examples using one CLI](https://github.com/volkan/duet/blob/main/docs/USAGE.md#same-backend-peering).
 

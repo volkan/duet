@@ -94,6 +94,8 @@ PY
 expect_stdout "reasoning xhigh accepted"     0 "reasoning=xhigh"    "$DUET" --task "x" --dry-run --cwd "$TMPD" --reasoning xhigh
 expect_stdout "gemini dry-run accepted"      0 "dry-run gemini/gemini-partner" "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner gemini:coder --turns 1
 expect_stdout "gemini reasoning no effort"   0 "reasoning=max"      "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner gemini:coder --turns 1 --reasoning max
+expect_stdout "agy dry-run accepted"        0 "dry-run agy/agy-partner" "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner agy:reviewer --partner-model gemini-4-neon-xhigh --turns 1 --reasoning xhigh
+expect "agy minimal effort rejected"        2 "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner agy:reviewer --reasoning minimal
 expect_stdout "copilot dry-run accepted"     0 "dry-run copilot/copilot-partner" "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner copilot:coder --turns 1
 expect_stdout "copilot reasoning accepted"   0 "reasoning=max"      "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner copilot:coder --turns 1 --reasoning max
 expect_stdout "opencode dry-run accepted"    0 "dry-run opencode/opencode-partner" "$DUET" --task "x" --dry-run --cwd "$TMPD" --partner opencode:coder --turns 1

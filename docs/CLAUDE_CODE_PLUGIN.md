@@ -333,3 +333,5 @@ there is no separate Claude recipe to copy or keep in sync.
 
 For a ZCode model peer, use the [native ZCode backend](ZCODE.md).
 Skill host support alone does not connect its account or select that backend.
+
+For Antigravity model peers, see [Antigravity peers](USAGE.md#antigravity-peers).
