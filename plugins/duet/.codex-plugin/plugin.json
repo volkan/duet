@@ -24,7 +24,7 @@
   "interface": {
     "displayName": "Duet",
     "shortDescription": "Pair two coding agents with Duet",
-    "longDescription": "Use the shared Duet skill and installed duet CLI to pair Claude, Codex, Gemini, Copilot, or OpenCode in an alternating loop with session persistence, worktree isolation, transcripts, and structured status checks.",
+    "longDescription": "Use the shared Duet skill and installed duet CLI to pair two supported coding agents in an alternating loop with session persistence, worktree isolation, transcripts, and structured status checks.",
     "developerName": "Volkan Altan",
     "category": "Productivity",
     "capabilities": [

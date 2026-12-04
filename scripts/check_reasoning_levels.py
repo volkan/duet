@@ -14,6 +14,7 @@ level, and asserts:
   - codex is invoked with `-c model_reasoning_effort=<level>` for every
     explicitly requested level
   - copilot is invoked with `--effort <mapped>`
+  - agy is invoked with `--effort <level>` for explicit supported levels
   - opencode v1 carries the level as `--variant <level>`; v2 uses
     `-m model#<level>` (identity map; v2 errors on an unknown variant)
   - OpenCode v2 uses native defaults or prompt nudges without an explicit model
@@ -64,6 +65,19 @@ def _load_duet() -> object:
     return m
 
 
+def _agy_effort(m, captured, level):
+    agent = m.Agent(name="a", backend="agy", role="reviewer", model="example-model")
+    partner = m.Agent(name="p", backend="codex", role="coder")
+    cfg = m.DuetConfig(
+        cwd=pathlib.Path("."), agents=[partner, agent], reasoning=level,
+        permission_mode="plan", metrics_enabled=False,
+    )
+    captured.clear()
+    m.call_agent(agent, "msg", cfg, first_turn_for_agent=True)
+    cmd = captured[-1]
+    return cmd[cmd.index("--effort") + 1] if "--effort" in cmd else "(none)"
+
+
 def main() -> int:
     m = _load_duet()
 
@@ -76,6 +90,19 @@ def main() -> int:
             if opencode_major == 1:
                 return 0, '{"subagent_depth": 0}', ""
             return 0, '[{"info": {"experimental": {"subagent_depth": 0}, "permissions": [{"action": "subagent", "resource": "*", "effect": "deny"}]}}]', ""
+        if cmd[0] == "agy":
+            if cmd == ["agy", "--version"]:
+                return 0, "1.5.24", ""
+            name = cmd[cmd.index("--agent") + 1]
+            conversation = "c0ffee00-1111-2222-3333-0123456789ab"
+            events = [
+                {"event": "init", "conversation_id": conversation,
+                 "init": {"agent": name}},
+                {"event": "result", "result": {
+                    "status": "SUCCESS", "response": "ok", "conversation_id": conversation,
+                }},
+            ]
+            return 0, "\n".join(json.dumps(event) for event in events), ""
         if "--version" in cmd:
             return 0, f"opencode v{opencode_major}.2.5", ""
         if cmd[0] == "claude":
@@ -248,6 +275,16 @@ def main() -> int:
                 print(f"  {lvl}: {'; '.join(problems)}", file=sys.stderr)
         return 1
     print(f"\nOK: all {len(m.REASONING_LEVELS)} reasoning levels map to the expected backend args.")
+    expected_agy = {
+        None: "(none)", "low": "low", "medium": "medium", "high": "high",
+        "xhigh": "xhigh", "max": "max",
+    }
+    for level, expected in expected_agy.items():
+        observed = _agy_effort(m, captured, level)
+        if observed != expected:
+            print(f"FAIL: agy {level}: --effort {observed} (want {expected})", file=sys.stderr)
+            return 1
+    print("OK: agy uses native default effort or the requested level.")
     return 0
 
 

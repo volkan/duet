@@ -14,6 +14,7 @@ layout, `--status` mode, force prompt, and session memory.
 - [Plugin entry points](#plugin-entry-points)
 - [Real loop test](#real-loop-test)
 - [Same-backend peering](#same-backend-peering)
+- [Antigravity peers](#antigravity-peers)
 - [Codex-only review](#codex-only-review)
 - [Subagent policy](SUBAGENTS.md)
 - [CLI flags](#cli-flags)
@@ -151,7 +152,8 @@ and paste the command and output.
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.
 Claude always receives the partner message through standard input. Duet uses
-a private temporary file for Claude system prompts over 64 KiB. ZCode uses one
+a private temporary file for Claude system prompts over 64 KiB. Antigravity
+receives the combined prompt as a JSON event on standard input. ZCode uses one
 native argument. Its size limit depends on the platform and environment. See
 [ZCode](ZCODE.md) for the error and available options.
 
@@ -469,9 +471,13 @@ python3 scripts/duet_loop_e2e.py --scenario S1 --partner-backend gemini
 Use the supported v2 CLI when testing free-model access. Install it with the
 [official instructions](https://opencode.ai/docs/).
 
-This is how `codex`, `claude`, `gemini`, `copilot`, and `opencode` each get
-real-loop coverage. The OpenCode pairing can run without model credentials
-when OpenCode currently makes the model available that way.
+For Antigravity reviewer coverage, pass `--lead-backend agy` and an exact
+`--lead-model` available to the signed-in account. To check the native tool
+declarations on fresh and resumed turns, put the native `agy` binary on PATH
+and run `python3 scripts/check_agy_tools.py`. This check sends synthetic
+requests to a loopback fixture and needs no account or API key. The OpenCode
+pairing can run without model credentials when OpenCode offers the selected
+model that way.
 
 ### Scheduled S1 canary
 
@@ -543,6 +549,35 @@ the difference between requested and CLI-reported models.
 Duet disables native subagent delegation so each peer does its own work.
 See the [subagent policy](SUBAGENTS.md) for backend controls, version requirements,
 and the limits of enforcing this through CLI launches.
+
+### Antigravity peers
+
+Install the native Antigravity CLI and complete its sign-in flow. The
+`agy` executable must be on PATH in the environment that launches Duet.
+Duet requires at least CLI 1.3.4 for the restricted agent profile. Native
+tool selection was tested with CLI 1.5.24. See
+[Google's Antigravity setup](https://antigravity.google/docs/install?tab=cli).
+
+Use `agy models` to list the native model IDs. Use `agy:reviewer` and
+pass the exact model ID with that slot's model flag. This pair uses Gemini 4
+Neon to review the current checkout and hands findings to a Codex coder.
+
+```bash
+duet --lead codex:coder --partner agy:reviewer \
+  --partner-model gemini-4-neon-xhigh --permission-mode plan \
+  --task "Review the latest commit for correctness and missing tests."
+```
+
+Use `--permission-mode plan` to select Antigravity's read-only tool profile.
+Without plan mode, the profile also includes editing and terminal tools.
+Antigravity applies its native permissions. See the [subagent policy](SUBAGENTS.md)
+for the tool configuration.
+
+If you specify effort, Duet passes `low`, `medium`, `high`, `xhigh`, and
+`max` unchanged with `--effort`. The available levels depend on the
+selected model and account. Duet rejects `minimal` for Antigravity. Omit
+effort to use the native default for the selected model. See
+[Antigravity's headless options](https://antigravity.google/docs/cli/headless/).
 
 ### Codex-only review
 
@@ -681,16 +716,16 @@ worktree gated by `verify_cmd`.
 | `--task "…"`, `--task @file`, `--task @-` | task description, used if no resume seed and no kickoff |
 | `--kickoff "…"`, `--kickoff @file`, `--kickoff @-` | explicit first message for the opening speaker: normally the partner, or the lead reviewer for `codex-review` |
 | `--task-from-cmd "CMD"` | after allocating the run and writing initial state/run-info, run `CMD` with `cwd=--cwd` and use stdout as the task. Failure is persisted as `kickoff_error` and exits 1 |
-| `--lead BACKEND:ROLE` | lead agent spec, default `claude:planner`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `zcode` (read-only roles). May use the same backend as `--partner` |
-| `--partner BACKEND:ROLE` | partner agent spec, default `codex:coder`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `zcode` (read-only roles). May use the same backend as `--lead` |
+| `--lead BACKEND:ROLE` | lead agent spec, default `claude:planner`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `agy`, `zcode` (read-only roles). May use the same backend as `--partner` |
+| `--partner BACKEND:ROLE` | partner agent spec, default `codex:coder`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `agy`, `zcode` (read-only roles). May use the same backend as `--lead` |
 | `--lead-model MODEL` | model name for the declared lead agent. Duet sends it with the selected backend syntax. Claude defaults to the `sonnet` alias when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
 | `--partner-model MODEL` | model name for the declared partner agent. Duet sends it with the selected backend syntax. Claude defaults to the `sonnet` alias when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
 | `--turns N` | max turns (default 2 — codex tries, claude reviews; the `force>` prompt at the end lets you push more rounds. Bump to 6+ for multi-step bugs) |
 | `--sentinel STR` | convergence sentinel (default `<<<LGTM>>>`). A reply must also include an `LGTM rationale:` / `Rationale:` outside fenced code, and both agents must approve the same candidate revision in back-to-back turns |
 | `--verify-cmd CMD` | optional shell command to check a convergence proposal. The command must exit 0 and leave the candidate revision unchanged for the approval to count. See [Stop conditions and force prompt](#stop-conditions-and-force-prompt). YAML key: `verify_cmd:` |
 | `--cwd PATH` | working dir for both agents |
-| `--sandbox` | Codex sandbox: `read-only`, `workspace-write`, `danger-full-access`. No-op for Claude, Gemini, Copilot, OpenCode, and ZCode |
-| `--permission-mode` | Claude permissions: `default`, `acceptEdits`, `plan`, `bypassPermissions`. Gemini maps these to `--approval-mode default\|auto_edit\|plan\|yolo`. No-op for Copilot, OpenCode, and ZCode |
+| `--sandbox` | Codex sandbox: `read-only`, `workspace-write`, `danger-full-access`. No-op for Claude, Gemini, Antigravity, Copilot, OpenCode, and ZCode |
+| `--permission-mode` | Claude permissions: `default`, `acceptEdits`, `plan`, `bypassPermissions`. Gemini maps these to `--approval-mode default\|auto_edit\|plan\|yolo`. Antigravity uses a read-only tool profile in `plan` mode and native permission settings otherwise. No-op for Copilot, OpenCode, and ZCode |
 | `--timeout SEC` | per-turn timeout. Without this flag the default scales with the run's effective reasoning levels: 900 normally, 1200 when any agent runs at `high`, 1800 at `xhigh`/`max` (a stderr note says when scaling applied). Precedence per config path: plain CLI — `--timeout` beats the derived default; `--config` — the file's `per_turn_timeout:` beats `--timeout`, which beats the derived default (file-wins matches `sentinel`/`sandbox`/`permission_mode`); `--continue` — `--timeout` beats the saved state value, and the derived default only lands for legacy states missing the key. `--codex-fast` never affects derivation (it only lowers one role's effort; the single per-run budget must still cover the slowest agent) |
 | `--on-turn-timeout stop\|continue` | what a per-turn timeout does to the loop. `stop` (default) ends the run with `reason=timeout`. `continue` records the timeout block as that agent's reply and hands it to the partner — plus the worktree handoff/diff when the timed-out agent ran in a worktree — so the pair can still react (the review recipe defaults to `continue` so the reviewer reviews the coder's on-disk work). A second **consecutive** timeout still stops, a timeout on the final turn is terminal, and Ctrl-C beats continuation. Applies to automatic loop turns only: seed extraction and forced turns always stop on timeout. YAML key: `on_turn_timeout:` |
 | `--runs-dir DIR` | where to save transcripts; default is `runs/` from the invocation directory, or `<cwd>/.duet/runs/` for a foreign `--cwd` |
@@ -702,7 +737,7 @@ worktree gated by `verify_cmd`.
 | `--allow-worktree-fallback` | allow the legacy same-repo fallback; overrides the review recipe's strict setting |
 | `--worktree-for partner\|lead` | which agent runs in the worktree (default: partner) |
 | `--worktree-root PATH` | parent dir for new worktrees; lands at `<PATH>/<run_id>/`. Default: `<runs_dir>/<run_id>/wt/` (durable across reboots & OS temp cleaners). Pass `/tmp` or `$TMPDIR` for OS-temp behavior. OpenCode v2 peers instead get an independent `git clone` at `~/.duet/worktrees/<cwd-slug>/<run_id>/`, because v2 resolves git-worktree sessions to the main checkout |
-| `--reasoning minimal\|low\|medium\|high\|xhigh\|max` | reasoning effort for both agents. A per-agent `reasoning_effort` in a `--config` file overrides this value for that agent. **Codex:** passes every explicit value unchanged as `-c model_reasoning_effort=<v>`. Model support varies, so Codex reports an unsupported level instead of duet silently changing it. Without `--reasoning`, Codex uses the selected model's native default. **Claude:** passes `--effort <v>`; `minimal` maps to Claude's lowest documented value, `low`, while `xhigh` and `max` pass through. **Copilot:** passes `--effort <v>`; `minimal` maps to Copilot's lowest documented value, `none`. **OpenCode:** v1 passes `run --variant <v>` with the level unchanged; v2 joins the level onto the model reference as `-m provider/model#<v>`. An unknown variant fails the turn with a model-resolution error. A v2 peer without an explicit model keeps native reasoning. Only high, xhigh, and max add prompt guidance. Duet prints a note in this case. **ZCode:** writes the requested native reasoning level into a private provider profile; resumed peers retain their initial model/effort. **Gemini:** has no documented effort flag, so it emits no backend effort argument; high/xhigh/max only add prompt nudges (`think hard` / `think very hard` / `ultrathink`) for extra in-context guidance. |
+| `--reasoning minimal\|low\|medium\|high\|xhigh\|max` | reasoning effort for both agents. A per-agent `reasoning_effort` in a `--config` file overrides this value for that agent. **Codex:** passes every explicit value unchanged as `-c model_reasoning_effort=<v>`. Model support varies, so Codex reports an unsupported level instead of duet silently changing it. Without `--reasoning`, Codex uses the selected model's native default. **Claude:** passes `--effort <v>`; `minimal` maps to Claude's lowest documented value, `low`, while `xhigh` and `max` pass through. **Copilot:** passes `--effort <v>`; `minimal` maps to Copilot's lowest documented value, `none`. **OpenCode:** v1 passes `run --variant <v>` with the level unchanged; v2 joins the level onto the model reference as `-m provider/model#<v>`. An unknown variant fails the turn with a model-resolution error. A v2 peer without an explicit model keeps native reasoning. Only high, xhigh, and max add prompt guidance. Duet prints a note in this case. **Antigravity:** passes `low`, `medium`, `high`, `xhigh`, and `max` unchanged with `--effort` and rejects `minimal`. The native model decides available levels. **ZCode:** writes the requested native reasoning level into a private provider profile; resumed peers retain their initial model/effort. **Gemini:** has no documented effort flag, so it emits no backend effort argument; high/xhigh/max only add prompt nudges (`think hard` / `think very hard` / `ultrathink`) for extra in-context guidance. |
 | `--codex-fast` | Codex-only fast mode: pin **codex coder turns** to `model_reasoning_effort=low` and `model_reasoning_summary=concise`, regardless of `--reasoning` or per-agent `reasoning_effort`. Role-scoped to `codex:coder` so it can't silently downgrade a `codex:planner` / `codex:reviewer`; duet prints a stderr warning and treats the flag as a no-op when no codex coder is present. Claude turns and non-coder codex agents are untouched, so `--reasoning high --codex-fast` keeps the planner deep and the coder snappy. YAML key: `codex_fast: true` |
 | `--no-codex-fast` | explicitly disable fast mode, including `codex_fast: true` from YAML/JSON or a value restored by `--continue` |
 | `--trust-state` | with `--continue`, allow `state.json`-sourced `verify_cmd`, agent `extra_args`, extra access roots, and authority-widening sandbox/permission values to be replayed after you inspect and trust that run directory. Fresh CLI values override saved settings without requiring this flag |
@@ -721,7 +756,7 @@ worktree gated by `verify_cmd`.
 | `--no-metrics` | disable collection of the new central metrics snapshot for this run |
 | `--metrics-kind live\|test` | label a run for reporting (default `live`); manual evaluations belong under `test`. Dry runs are always counted separately |
 | `--list [PATH]` | list all runs found under `PATH` (or under the default search paths if omitted: `./runs/`, `./.duet/runs/`, `~/.duet/runs/*/`). Every run dir registers a symlink at `~/.duet/runs/<cwd-slug>/<run_id>` at creation time, so a foreign-cwd run (`duet --cwd /other/proj …`) shows up in `duet --list` from anywhere. One row per run; runs found via both a cwd-relative path and a home-index symlink are deduped. Read-only — except a self-healing backfill writes the symlink for any pre-existing run dir it discovers (idempotent) |
-| `--add-dir PATH` | extra path Claude, Gemini, or Copilot may access outside `--cwd` (repeatable). Claude and Copilot receive `--add-dir`; Gemini receives `--include-directories`; Codex and OpenCode ignore this and should use backend-specific `extra_args` when needed. With `--worktree`, Claude, Gemini, and Copilot also receive the other agent's worktree path when it is outside their own cwd (see [Worktree mode](#worktree-mode)); this derived root is not part of `add_dirs`. YAML key: `add_dirs:` |
+| `--add-dir PATH` | extra path Claude, Gemini, Antigravity, or Copilot may access outside `--cwd` (repeatable). Claude, Antigravity, and Copilot receive `--add-dir`; Gemini receives `--include-directories`; Codex and OpenCode ignore this and should use backend-specific `extra_args` when needed. With `--worktree`, these four backends also receive the other agent's worktree path when it is outside their own cwd (see [Worktree mode](#worktree-mode)); this derived root is not part of `add_dirs`. YAML key: `add_dirs:` |
 | `--quiet` | suppress live mirroring of subprocess stderr to your terminal |
 | `--recap` | compact per-turn debug view; suppresses the live `│`-mirror and writes `recap.md` next to `transcript.md` |
 | `--no-recap` | disable recap mode, including the review recipe default |
@@ -1065,6 +1100,7 @@ Use `--list` to triage ("which runs are still alive?") and `--status <run-id>` t
 - **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. Each turn sends only the partner's latest message, so Claude keeps the full thread in its session.
 - **Codex**: first call is `codex exec`. Duet then scans Codex's stderr for a `session id: <uuid>` line and persists the UUID to both the live `Agent` and `state.json`. Subsequent calls are `codex exec resume <uuid>` when a UUID was captured (parallel Codex sessions sharing the cwd are safe in this mode — Codex looks the session up by id, not recency). When no UUID was captured (older Codex builds, parser regressions, or continuing an older run that pre-dates UUID parsing), duet falls back to `codex exec resume --last` in the same `--cd`, which is keyed on "most recent in cwd". **In the `--last` fallback mode, don't run other codex sessions in that cwd while a duet is running** — they'd compete for recency. For `codex`/`codex` peers sharing one effective cwd, duet is stricter: Duet rejects a cwd-keyed resume before the call. If a first call returns a reply without a UUID, Duet saves the reply for diagnosis and records `setup_error`. The unsafe session handle is discarded. `--worktree` gives one duet Codex peer its own cwd; in fallback mode a parallel Codex session inside that same worktree can still race.
 - **Gemini**: each call uses `gemini -p ... --output-format json`, and resumes with `gemini --resume <session_id> -p ...`. Duet requires JSON output with `session_id`; if the installed Gemini CLI omits it, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
+- **Antigravity**: Duet reads the conversation UUID and reply from a successful JSON stream result. Use `--continue` to resume a Duet-managed Antigravity conversation with its original plan setting. Start a fresh run to switch into or out of plan mode. A standalone conversation ID does not carry the required Duet profile.
 - **Copilot**: each call uses `copilot -p ... --output-format json`, and resumes with `copilot --resume=<session_id> -p ...`. Duet reads the final `result.sessionId` from Copilot's JSONL stream and persists it to the live `Agent` and `state.json`. If the installed Copilot CLI omits `sessionId`, returns malformed JSONL, or reports a nonzero `result.exitCode`, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
 - **OpenCode**: each call uses `opencode run --format json` (v1 adds `--dir <cwd>`; v2 adds `--standalone` and takes the project from the process cwd), and resumes with `opencode run -s <sessionID> ...`. Duet reads the top-level `sessionID` from OpenCode's JSONL event stream and persists it; the id is stable across turns (OpenCode does not rotate it), so resume is robustly id-keyed and two OpenCode agents can safely share one cwd. **`opencode run` exits 0 even when the model or a tool errors** — the failure is an `{"type":"error"}` event in the stream — so duet inspects the events and stops with `agent_error` on an error event or a missing `sessionID` rather than forwarding a broken reply.
 
@@ -1189,7 +1225,10 @@ Backend safety flags are adapter-specific. `--sandbox` is sent only to Codex.
 `default -> --approval-mode default`, `acceptEdits -> --approval-mode auto_edit`,
 `plan -> --approval-mode plan`, and `bypassPermissions -> --approval-mode yolo`.
 Gemini extra roots from `--add-dir` / `add_dirs:` are emitted as
-`--include-directories`. Copilot receives `--add-dir` for extra roots and runs
+`--include-directories`. Antigravity receives `--add-dir` for extra roots.
+Use Antigravity's `plan` mode to omit editing and terminal tools. Otherwise
+Antigravity applies its native permission settings. Duet rejects Antigravity
+`extra_args`. Copilot receives `--add-dir` for extra roots and runs
 in non-interactive mode with `--allow-all-tools`; use Copilot `extra_args` for
 additional `--deny-tool`, URL, or path policy. OpenCode permissions are
 likewise native: duet runs `opencode run --auto` so
@@ -1292,9 +1331,10 @@ explicit `--runs-dir` or `--worktree-root` outside `--cwd`, and with an OpenCode
 v2 clone under `~/.duet/worktrees/`. The default layout (`<cwd>/.duet/runs`) is
 inside the cwd and needs nothing extra.
 
-On every call, Duet adds the worktree path to the roots of a Claude, Gemini, or
-Copilot agent that does not run in the worktree. Claude and Copilot get
-`--add-dir`. Gemini gets `--include-directories`. Duet skips a path that equals
+On every call, Duet adds the worktree path to the roots of a Claude, Gemini,
+Antigravity, or Copilot agent that does not run in the worktree. Claude,
+Antigravity, and Copilot get `--add-dir`. Gemini gets `--include-directories`.
+Duet skips a path that equals
 or sits inside the agent's own cwd or an existing `add_dirs` entry. Without this
 grant, a Claude reviewer is denied `Read` on the worktree.
 

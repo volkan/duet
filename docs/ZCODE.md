@@ -27,6 +27,8 @@ The wrapper requires the shared skill and forwards arguments through ZCode's nat
 It contains no separate launch or monitoring logic.
 Use the [status report](USAGE.md#--status-run_dir_or_id) to find run logs after a launch failure.
 
+For Antigravity model peers, see [Antigravity peers](USAGE.md#antigravity-peers).
+
 ## Native review peer
 
 The backend supports read-only `reviewer`, `triage-reviewer`, and `planner`

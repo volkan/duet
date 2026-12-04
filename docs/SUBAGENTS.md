@@ -12,16 +12,21 @@ work directly even when a project's instructions request subagents.
 
 ## Native controls
 
-Official documentation checked on 2026-09-06:
-
 | Backend | Control applied by Duet | Official reference |
 | --- | --- | --- |
 | Codex | `agents.enabled=false`, `features.multi_agent=false`, and `--disable multi_agent` on fresh and resumed calls. Top-level and default app approval review use `user`; `features.guardian_approval=false` and `--disable guardian_approval` turn off the Guardian feature. `--approve-for-me` is rejected. See the validation limits below for named app overrides. | [Configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference) |
 | Claude Code | Deny `Agent`, its legacy `Task` alias, `TeamCreate`, `SendMessage`, and `Skill`. Disable agent-team and fork-mode environment toggles for peer calls. `Skill` is denied because forked skills can create subagents. | [Subagents](https://code.claude.com/docs/en/sub-agents), [CLI deny rules](https://code.claude.com/docs/en/cli-reference) |
 | Copilot | Exclude `task` and `write_agent` from the model's available tools. | [Tool availability](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference#tool-availability-values) |
 | OpenCode | Set `subagent_depth: 0` in the child process's inline config (top-level on CLI v1; `experimental.subagent_depth` plus a `permissions` `subagent` deny on v2). Check `opencode debug config` before every turn. V2 probes with `--standalone` and refuses any source that overrides depth zero or re-allows subagents. A v2 worktree peer also denies native `external_directory` requests. Use `--auto`, which preserves explicit permission denials. | [v2 Experimental settings](https://opencode.ai/v2/docs/config/#experimental), [v2 Permissions](https://opencode.ai/v2/docs/permissions/), [v1 config](https://opencode.ai/docs/config/#subagent-depth) |
+| Antigravity | Select a private main-agent profile with `excludeDefaultComponents: true`, an explicit built-in tool list, and inheritance of MCP and customizations disabled. Check the selected agent in the native initialization event. | [Custom agents](https://antigravity.google/docs/build-plugins/#subagents), [CLI changelog](https://antigravity.google/docs/changelog) |
 | ZCode | Fixed plan-mode review calls deny `Task`, `Agent`, `Skill`, workflow, shell, and write tools; dynamic workflows are disabled. `extra_args` and coder roles are refused; native MCP must be disabled explicitly. | [Native backend and limits](ZCODE.md) |
 | Gemini | Set `experimental.enableAgents: false` through a private temporary system-settings overlay. Preserve the original system-defaults file location for each child process. | [Configuration and precedence](https://geminicli.com/docs/reference/configuration/), [Settings loader](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/config/settings.ts) |
+
+Antigravity resumes with the tools from the original turn. Duet reuses its
+profile name and refuses a different plan setting or a conversation without
+its saved profile. Plan mode requests only `read_file`. The regular profile
+also requests `write_file`, `edit_file`, and `run_command`. The native CLI
+may add `manage_task` to either profile.
 
 User tool exclusions are preserved when Duet adds its own. Codex controls
 follow extra config arguments and are reapplied when continuing an old run.
@@ -81,7 +86,13 @@ the launch policy, **not a measured zero-subagent count**. Historical
 records without it remain unknown. Metrics groups distinguish that policy so
 older unrestricted runs are not silently pooled with restricted runs.
 
-## Validation on this change
+## Validation
+
+Antigravity CLI 1.5.24 was checked against a loopback model endpoint with
+synthetic prompts. The requests contained the profile's allowed tools and
+`manage_task`, with no native delegation tools, on fresh and resumed turns.
+`init.tools` listed additional tools absent from those requests. Use
+`python3 scripts/check_agy_tools.py` to repeat the model request check.
 
 Codex CLI 0.149.0 resolved `multi_agent=false` and `guardian_approval=false`
 with Duet's complete flags, including after conflicting feature flags and a

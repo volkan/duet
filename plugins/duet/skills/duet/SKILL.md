@@ -400,6 +400,19 @@ A failed ZCode turn (`agent_error`) can add a `[duet] hint:` line to its
 `[duet] AGENT ERROR` block. This line does not come from the launch check.
 Relay that line to the user as written.
 
+## Antigravity peers
+
+Use `agy` as the backend ID and confirm that the native `agy` executable
+is on PATH. Use the user's exact Antigravity model ID for that peer. Set
+requested effort with `--reasoning` or per-agent `reasoning_effort`.
+Duet passes `low` through `max` unchanged and rejects `minimal`. The
+native model determines which levels are available. Report model or effort
+errors without changing the selection. Use `--permission-mode plan` when
+the user requires the Antigravity peer to use read-only tools. With other
+modes, Antigravity applies native permissions. Use `--continue` only with
+Duet-managed Antigravity conversations. Keep the original plan setting.
+Start a fresh run if the user requests a change into or out of plan mode.
+
 ## Model selection
 
 Use `--lead-model` for the declared lead and `--partner-model` for the

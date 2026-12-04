@@ -32,6 +32,9 @@ Each agent keeps its own session across turns:
     `gemini --resume <session_id>` from the JSON response.
   - Copilot: `copilot -p ... --output-format json`; subsequent turns use
     `copilot --resume=<sessionId>` from the JSONL result event.
+  - Antigravity: one `agy --input-format stream-json --output-format stream-json`
+    process per turn; subsequent turns use `--conversation <conversation_id>`
+    from the JSON result event.
   - ZCode: official headless JSON summaries and explicit --resume sess_ IDs;
     private credential-free profiles select the account model and reasoning.
   - OpenCode: `opencode run --format json` (v1 adds `--dir`, v2 adds
@@ -384,6 +387,8 @@ COPILOT_REASONING_MAP = {
 }
 COPILOT_REASONING_PROMPT_PREFIX = CLAUDE_REASONING_PROMPT_PREFIX
 
+AGY_REASONING_MAP = {level: level for level in REASONING_LEVELS if level != "minimal"}
+
 # OpenCode expresses reasoning effort as a model variant. On v1 the variant is
 # a separate `run --variant <value>` flag; on v2 it joins the model reference
 # as `--model provider/model#<value>`, and an unknown variant is a
@@ -478,6 +483,7 @@ class Agent:
     last_tool_denials: Optional[dict] = dataclasses.field(
         default=None, repr=False, compare=False)
     zcode_selection: Optional[dict] = None  # native resume cannot change model/effort
+    agy_profile: Optional[dict] = None  # native resume keeps the original tool scope
 
     def __post_init__(self) -> None:
         # Pin Claude to its stable Sonnet alias instead of inheriting a
@@ -523,6 +529,8 @@ def agent_state(a: Agent) -> dict:
         data["reasoning_effort"] = a.reasoning_effort
     if a.zcode_selection is not None:
         data["zcode_selection"] = a.zcode_selection
+    if a.agy_profile is not None:
+        data["agy_profile"] = a.agy_profile
     return data
 
 
@@ -546,7 +554,7 @@ class DuetConfig:
     _generated_runs_ignore: Optional[pathlib.Path] = dataclasses.field(
         default=None, init=False, repr=False)
     sandbox: str = DEFAULT_SANDBOX            # codex
-    permission_mode: str = DEFAULT_PERMISSION_MODE  # claude/gemini
+    permission_mode: str = DEFAULT_PERMISSION_MODE  # Claude/Gemini; agy uses plan
     dry_run: bool = False
     recap: bool = False
     verify_cmd: Optional[str] = None          # shell command that must pass before
@@ -662,11 +670,7 @@ def validate_config(cfg: DuetConfig,
                 f"expected {choices}",
                 parser,
             )
-        if agent.backend == "zcode":
-            try:
-                _zcode_requested_selection(agent, effective_reasoning(agent, cfg.reasoning))
-            except ValueError as exc:
-                _config_error(str(exc), parser)
+        _validate_native_backend_config(agent, cfg, parser)
         # OpenCode v2 joins duet's reasoning variant as model#variant; a
         # user-supplied #fragment would double up and fail model resolution.
         if (agent.backend == "opencode" and agent.model and "#" in agent.model):
@@ -681,6 +685,18 @@ def validate_config(cfg: DuetConfig,
                 parser,
             )
         seen_names.add(agent.name)
+
+
+def _validate_native_backend_config(agent: Agent, cfg: DuetConfig,
+                                    parser: Optional[argparse.ArgumentParser]) -> None:
+    reasoning = effective_reasoning(agent, cfg.reasoning)
+    try:
+        if agent.backend == "agy":
+            _agy_requested_options(agent, reasoning, cfg.permission_mode == "plan")
+        elif agent.backend == "zcode":
+            _zcode_requested_selection(agent, reasoning)
+    except ValueError as exc:
+        _config_error(str(exc), parser)
 
 
 def effective_agent_cwd(agent: Agent, default_cwd: pathlib.Path) -> pathlib.Path:
@@ -1660,6 +1676,8 @@ def _delegation_safe_extra_args(agent: Agent) -> list[str]:
     extra = list(agent.extra_args)
     if "--" in extra:
         raise ValueError("agent extra_args cannot contain -- before Duet's required policy flags")
+    if agent.backend == "agy" and extra:
+        raise ValueError("Antigravity extra_args are unsupported because Duet manages the native agent policy")
     if agent.backend == "codex" and "--approve-for-me" in extra:
         raise ValueError("Codex --approve-for-me starts a reviewer subagent and is incompatible with Duet")
     if agent.backend == "opencode":
@@ -3499,6 +3517,203 @@ def _call_opencode_backend(agent: Agent, system_prompt: str, message: str,
     )
 
 
+def _agy_conversation_id(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    try:
+        canonical = str(uuid.UUID(value))
+    except ValueError:
+        return None
+    return canonical if canonical == value.lower() else None
+
+
+def _agy_resume_profile(agent: Agent, conversation: str, plan: bool) -> str:
+    profile = agent.agy_profile
+    name = profile.get("name") if isinstance(profile, dict) else None
+    if (not isinstance(name, str) or not re.fullmatch(r"duet-[0-9a-f]{32}", name)
+            or profile.get("schema") != 1 or profile.get("conversation_id") != conversation):
+        raise ValueError("Antigravity can resume only a conversation Duet started with a restricted profile")
+    if profile.get("plan") is not plan:
+        raise ValueError("Antigravity resume must use the original plan setting because tools are pinned")
+    return name
+
+
+def _agy_requested_options(agent: Agent, reasoning: Optional[str],
+                           plan: bool) -> tuple[list[str], Optional[str]]:
+    options = _delegation_safe_extra_args(agent)
+    name = None
+    if agent.session_id is not None:
+        conversation = _agy_conversation_id(agent.session_id)
+        if conversation is None:
+            raise ValueError("Antigravity session_id must be a conversation UUID")
+        name = _agy_resume_profile(agent, conversation, plan)
+        options += ["--conversation", conversation]
+    if agent.model:
+        options += ["--model", agent.model]
+    if reasoning is not None:
+        if reasoning not in AGY_REASONING_MAP:
+            raise ValueError("Antigravity reasoning must be low, medium, high, xhigh, or max")
+        options += ["--effort", AGY_REASONING_MAP[reasoning]]
+    return options, name
+
+
+_AGY_READ_TOOLS = ("read_file",)
+_AGY_WRITE_TOOLS = ("write_file", "edit_file", "run_command")
+# Earlier builds could silently use the default agent if --agent was unresolved.
+_AGY_MIN_VERSION = (1, 3, 4)
+
+
+def _check_agy_version(cwd: pathlib.Path, timeout: float,
+                       pid_file_path: Optional[pathlib.Path]) -> None:
+    cmd = ["agy", "--version"]
+    rc, out, _ = _run(cmd, cwd=cwd, stdin="", timeout=timeout,
+                      pid_file_path=pid_file_path, mirror_stderr=False)
+    if rc == 124:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    if rc != 0:
+        raise ValueError(f"agy --version failed (exit {rc})")
+    match = re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", out.strip())
+    if not match or tuple(map(int, match.groups())) < _AGY_MIN_VERSION:
+        minimum = ".".join(map(str, _AGY_MIN_VERSION))
+        raise ValueError(f"Duet requires Antigravity CLI {minimum} or newer for its restricted agent profile")
+
+
+@contextlib.contextmanager
+def _agy_peer_profile(name: str, tools: tuple[str, ...]) -> Iterator[pathlib.Path]:
+    with tempfile.TemporaryDirectory(prefix="duet-agy-") as directory:
+        root = pathlib.Path(directory)
+        path = root / ".agents" / "agents" / f"{name}.md"
+        path.parent.mkdir(parents=True)
+        # A tools list alone leaves the primary agent's default tools enabled.
+        frontmatter = (
+            "---\n"
+            f"name: {name}\n"
+            "description: Duet coding or review peer\n"
+            "mainAgent: true\n"
+            "subagent: false\n"
+            "excludeDefaultComponents: true\n"
+            "inheritMcp: false\n"
+            "inheritCustomizations: false\n"
+            f"tools: {json.dumps(tools)}\n"
+            "---\n"
+        )
+        write_text_atomic(path, frontmatter + NO_SUBAGENTS_INSTRUCTION + "\n")
+        yield root
+
+
+def _read_agy_result(stdout: str, profile_name: str) -> dict:
+    initialized = False
+    result = None
+    for line in stdout.split("\n"):
+        if not line.strip():
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError as exc:
+            raise ValueError("Antigravity did not return valid JSON events") from exc
+        if not isinstance(event, dict):
+            raise ValueError("Antigravity JSON event must be an object")
+        if result is not None:
+            raise ValueError("Antigravity returned output after its result event")
+        if event.get("event") == "init":
+            init = event.get("init")
+            if initialized or not isinstance(init, dict) or init.get("agent") != profile_name:
+                raise ValueError("Antigravity did not select Duet's restricted agent profile")
+            initialized = True
+        elif event.get("event") == "result":
+            if not initialized:
+                raise ValueError("Antigravity result lacked a restricted agent initialization event")
+            result = event.get("result")
+            if not isinstance(result, dict):
+                raise ValueError("Antigravity JSON result must be an object")
+    if result is None:
+        raise ValueError("Antigravity JSON stream did not include a result event")
+    return result
+
+
+def _parse_agy_turn(result: dict, expected_id: Optional[str]) -> tuple[str, str]:
+    if result.get("status") != "SUCCESS" or result.get("error"):
+        error = result.get("error")
+        detail = f": {_error_summary(error, '')}" if isinstance(error, str) and error else ""
+        raise ValueError(f"Antigravity reported a failed turn{detail}")
+    conversation = _agy_conversation_id(result.get("conversation_id"))
+    if conversation is None:
+        raise ValueError("Antigravity JSON result has no valid conversation_id")
+    if expected_id is not None and conversation != _agy_conversation_id(expected_id):
+        raise ValueError("Antigravity changed its pinned conversation_id")
+    response = result.get("response")
+    if not isinstance(response, str) or not response.strip():
+        raise ValueError("Antigravity JSON result has no assistant response")
+    return response, conversation
+
+
+def _agy_dry_reply(agent: Agent, message: str, reasoning: Optional[str]) -> tuple[str, str]:
+    session = agent.session_id or str(uuid.uuid4())
+    wt_note = f" wt={agent.cwd_override}" if agent.cwd_override else ""
+    effort_note = f" reasoning={reasoning}" if reasoning else ""
+    return (
+        f"[dry-run agy/{agent.name}{wt_note}{effort_note}] received {len(message)} chars\n"
+        "LGTM rationale: dry-run accepted the harness path and has no real "
+        "agent output to review.\n"
+        f"{DEFAULT_SENTINEL}"
+    ), session
+
+
+def _call_agy_backend(agent: Agent, system_prompt: str, message: str,
+                      cfg: DuetConfig, first_turn: bool,
+                      stderr_log_path: Optional[pathlib.Path],
+                      pid_file_path: Optional[pathlib.Path],
+                      reasoning: Optional[str]) -> tuple[str, Optional[str]]:
+    plan = cfg.permission_mode == "plan"
+    try:
+        options, saved_name = _agy_requested_options(agent, reasoning, plan)
+        name = saved_name or f"duet-{uuid.uuid4().hex}"
+        if cfg.dry_run:
+            response, session = _agy_dry_reply(agent, message, reasoning)
+        else:
+            response, session = _run_agy_peer(agent, system_prompt, message, cfg, plan,
+                                              options, name, stderr_log_path, pid_file_path)
+    except subprocess.TimeoutExpired as exc:
+        raise AgentRunError(FINISHED_TIMEOUT, f"agy timed out after {exc.timeout}s") from exc
+    except (OSError, ValueError) as exc:
+        raise AgentRunError(FINISHED_AGENT_ERROR, f"agy invocation failed: {exc}") from exc
+    agent.agy_profile = {"name": name, "schema": 1, "plan": plan,
+                         "conversation_id": session}
+    return response, session
+
+
+def _run_agy_peer(agent: Agent, system_prompt: str, message: str, cfg: DuetConfig,
+                  plan: bool, options: list[str], name: str,
+                  stderr_log_path: Optional[pathlib.Path],
+                  pid_file_path: Optional[pathlib.Path]) -> tuple[str, str]:
+    cwd = effective_agent_cwd(agent, cfg.cwd)
+    deadline = time.monotonic() + cfg.per_turn_timeout
+    _check_agy_version(cwd, min(10, cfg.per_turn_timeout), pid_file_path)
+    tools = _AGY_READ_TOOLS if plan else (*_AGY_READ_TOOLS, *_AGY_WRITE_TOOLS)
+    if plan:
+        options += ["--mode", "plan"]
+    for path in _agent_add_dirs(agent, cfg):
+        options += ["--add-dir", str(path)]
+    prompt = f"=== ROLE ===\n{system_prompt}\n\n=== MESSAGE FROM PARTNER ===\n{message}"
+    stdin = json.dumps({"event": "user", "message": {"content": prompt}}) + "\n"
+    agent.last_call_metrics["prompt_transport"] = "combined_stdin"
+    with _agy_peer_profile(name, tools) as root:
+        cmd = ["agy", "--input-format", "stream-json", "--output-format", "stream-json",
+               "--add-dir", str(root), "--agent", name, "--disable-slash-commands", *options]
+        timeout = deadline - time.monotonic()
+        if timeout <= 0:
+            raise subprocess.TimeoutExpired(cmd, cfg.per_turn_timeout)
+        rc, out, err = _run(cmd, cwd=cwd, stdin=stdin, timeout=timeout,
+                            stderr_log_path=stderr_log_path, pid_file_path=pid_file_path,
+                            redact_command=True)
+    if rc != 0:
+        reason = FINISHED_TIMEOUT if rc == 124 else FINISHED_AGENT_ERROR
+        raise AgentRunError(reason, _agent_exit_error("agy", rc, out, err))
+    response, session = _parse_agy_turn(_read_agy_result(out, name), agent.session_id)
+    _metrics_record_raw_output(agent, out)
+    return response, session
+
+
 
 _ZCODE_DESKTOP_RESOURCES = pathlib.Path("/Applications/ZCode.app/Contents/Resources")
 _ZCODE_SESSION_ID_RE = re.compile(r"^sess_[A-Za-z0-9_-]+$")
@@ -3989,6 +4204,10 @@ BACKENDS = {
         call=_call_gemini_backend,
         reasoning_map=GEMINI_REASONING_MAP,
         reasoning_prompt_prefix=GEMINI_REASONING_PROMPT_PREFIX,
+    ),
+    "agy": BackendAdapter(
+        name="agy", binary="agy", call=_call_agy_backend,
+        reasoning_map=AGY_REASONING_MAP, reasoning_prompt_prefix={},
     ),
     "copilot": BackendAdapter(
         name="copilot",
@@ -8252,6 +8471,7 @@ def _agents_from_state(state: dict,
             model=(str(raw["model"]) if raw.get("model") else None),
             session_id=(str(raw["session_id"]) if raw.get("session_id") else None),
             zcode_selection=raw.get("zcode_selection"),
+            agy_profile=raw.get("agy_profile"),
             extra_args=[str(x) for x in raw_extra_args],
             reasoning_effort=(str(raw["reasoning_effort"])
                               if raw.get("reasoning_effort") else None),
@@ -9069,9 +9289,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--task-from-cmd", metavar="CMD",
                     help="run shell command with cwd=--cwd and use stdout as the task")
     ap.add_argument("--partner", default=None,
-                    help="partner agent spec, e.g. codex:coder, claude:reviewer, gemini:coder, copilot:coder, opencode:coder, zcode:reviewer (default codex:coder)")
+                    help="partner agent spec, e.g. codex:coder, claude:reviewer, gemini:coder, agy:coder, copilot:coder, opencode:coder, zcode:reviewer (default codex:coder)")
     ap.add_argument("--lead", default=None,
-                    help="lead agent spec, e.g. claude:planner, gemini:reviewer, copilot:planner, opencode:planner, zcode:reviewer (default; ignored if --resume-claude given)")
+                    help="lead agent spec, e.g. claude:planner, gemini:reviewer, agy:reviewer, copilot:planner, opencode:planner, zcode:reviewer (default; ignored if --resume-claude given)")
     ap.add_argument("--lead-model", metavar="MODEL", default=None,
                     help="lead backend model via --model; Claude defaults to 'sonnet'")
     ap.add_argument("--partner-model", metavar="MODEL", default=None,
@@ -9103,9 +9323,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                     help="atomically write the new run's schema-v1 launch JSON; "
                          "refuses to overwrite FILE")
     ap.add_argument("--sandbox", default=None,
-                    help="codex --sandbox: read-only|workspace-write|danger-full-access. No-op for claude/gemini/copilot/opencode/zcode.")
+                    help="codex --sandbox: read-only|workspace-write|danger-full-access. No-op for claude/gemini/agy/copilot/opencode/zcode.")
     ap.add_argument("--permission-mode", default=None,
-                    help="claude --permission-mode; gemini maps default/acceptEdits/plan/bypassPermissions to --approval-mode. No-op for copilot/opencode/zcode.")
+                    help="claude --permission-mode; gemini maps default/acceptEdits/plan/bypassPermissions to --approval-mode. agy uses a read-only tool profile in plan mode and native settings otherwise. No-op for copilot/opencode/zcode.")
     ap.add_argument("--config", help="optional YAML/JSON config (overrides flags except --resume-*)")
     worktree_group = ap.add_mutually_exclusive_group()
     worktree_group.add_argument(
@@ -9365,6 +9585,8 @@ def _build_cfg_from_yaml(args: argparse.Namespace, ap: argparse.ArgumentParser,
     # Build agents before verify_cmd so a bad agent field surfaces first (parity
     # with the pre-refactor order) when a config is invalid in several ways.
     agents = [Agent(**a) for a in raw.get("agents", [])]
+    if any(agent.agy_profile is not None for agent in agents):
+        ap.error("--config: agy_profile is restored only from a prior Duet run")
     verify_cmd = normalize_verify_cmd(
         args.verify_cmd if args.verify_cmd is not None else raw.get("verify_cmd"),
         ap,

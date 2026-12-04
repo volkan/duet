@@ -388,3 +388,5 @@ to `./runs/<id>` in the current directory instead of beside the source run. See
 
 For a ZCode model peer, use the [native ZCode backend](ZCODE.md).
 Skill host support alone does not connect its account or select that backend.
+
+For Antigravity model peers, see [Antigravity peers](USAGE.md#antigravity-peers).
