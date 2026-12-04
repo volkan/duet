@@ -614,6 +614,7 @@ def build_config(
     lead_model: Optional[str] = None,
     partner_model: Optional[str] = None,
     finding_reports: bool = False,
+    permission_mode: str = "acceptEdits",
 ) -> dict:
     lead_agent = {
         "name": f"{lead_backend}-reviewer",
@@ -639,7 +640,7 @@ def build_config(
         "per_turn_timeout": effective_per_turn_timeout(scenario, timeout),
         "runs_dir": str(runs_dir),
         "sandbox": "workspace-write",
-        "permission_mode": "acceptEdits",
+        "permission_mode": permission_mode,
         "worktree": True,
         "worktree_for": "partner",
         "recap": True,
@@ -1046,6 +1047,8 @@ def main() -> int:
         help="optional duet reasoning level for all scenarios",
     )
     ap.add_argument("--timeout", type=int, default=900, help="per-turn timeout seconds")
+    ap.add_argument("--permission-mode", choices=("acceptEdits", "plan"), default="acceptEdits",
+                    help="Duet permission mode for the scenario (default: acceptEdits)")
     ap.add_argument("--finding-reports", action="store_true",
                     help="exercise structured finding reports during the live scenarios")
     args = ap.parse_args()
@@ -1142,6 +1145,7 @@ def main() -> int:
                 lead_model=args.lead_model,
                 partner_model=args.partner_model,
                 finding_reports=args.finding_reports,
+                permission_mode=args.permission_mode,
             )
             write_text(config_path, json.dumps(cfg, indent=2) + "\n")
 

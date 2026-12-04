@@ -471,13 +471,20 @@ python3 scripts/duet_loop_e2e.py --scenario S1 --partner-backend gemini
 Use the supported v2 CLI when testing free-model access. Install it with the
 [official instructions](https://opencode.ai/docs/).
 
-For Antigravity reviewer coverage, pass `--lead-backend agy` and an exact
-`--lead-model` available to the signed-in account. To check the native tool
-declarations on fresh and resumed turns, put the native `agy` binary on PATH
-and run `python3 scripts/check_agy_tools.py`. This check sends synthetic
-requests to a loopback fixture and needs no account or API key. The OpenCode
-pairing can run without model credentials when OpenCode offers the selected
-model that way.
+Run S2 to test a plan-mode Antigravity reviewer and a Codex coder. Use an
+Antigravity model ID available to the signed-in account.
+
+```bash
+make loop-test LOOP_TEST_ARGS="--scenario S2 \
+  --lead-backend agy --lead-model gemini-4-neon-xhigh \
+  --partner-backend codex --permission-mode plan"
+```
+
+The loop driver defaults to `acceptEdits`. In this pairing, `plan` selects
+Antigravity's read-only profile. The Codex coder uses the worktree and its
+configured sandbox. Run `python3 scripts/check_agy_tools.py` to check the
+native tool declarations on fresh and resumed turns. This check uses the
+native `agy` binary and a local test endpoint without account credentials.
 
 ### Scheduled S1 canary
 

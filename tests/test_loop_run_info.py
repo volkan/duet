@@ -52,6 +52,17 @@ class TestLoopRunInfo(unittest.TestCase):
                 "run_dir": str(root / "run"), "state_path": str(root / "run/state.json")}
 
 
+class TestLoopConfig(unittest.TestCase):
+    def test_s2_plan_mode_only_changes_permissions(self):
+        scenario = next(scenario for scenario in DRIVER.scenarios() if scenario.sid == "S2")
+        root = pathlib.Path("/fixture")
+        args = (scenario, root / "repo", root / "runs", 60, None)
+        normal = DRIVER.build_config(*args, lead_backend="agy")
+        plan = DRIVER.build_config(*args, lead_backend="agy", permission_mode="plan")
+        self.assertEqual(normal["permission_mode"], "acceptEdits")
+        self.assertEqual(plan, {**normal, "permission_mode": "plan"})
+
+
 class TestForcePromptDriver(unittest.TestCase):
     NOTICE = (
         "[duet] loop ended (reason=max_turns). "
