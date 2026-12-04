@@ -43,8 +43,11 @@ content treated as authority (W011), and remote instructions or configuration
 used at runtime (W012). Findings identify paths, lines, and rules without
 printing source text. The check does not detect every unsafe instruction, test
 credentials or APIs, or guarantee a pass from a remote audit. It scans UTF-8
-files up to 1 MiB in the skill trees. Inspect unreadable content and symlinks
-before proceeding.
+files up to 1 MiB in the skill trees. In a Git checkout, the working-tree scan
+skips untracked regular files that match repository `.gitignore` rules. It
+still checks tracked files and rejects symlinks and special files. Outside
+Git, it scans all regular files in the skill trees. Inspect unreadable
+content and symlinks before proceeding.
 
 Then push the branch and open a PR against `main`:
 

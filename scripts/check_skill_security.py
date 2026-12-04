@@ -2,6 +2,7 @@
 """Check Duet's skill trees for specific unsafe patterns without executing them."""
 
 import argparse
+import ast
 from bisect import bisect_left
 from contextlib import ExitStack
 import os
@@ -88,11 +89,33 @@ SHELL_LOG_START = re.compile(
     r"(?P<log>echo|printf)(?=[ \t]|$)",
     re.IGNORECASE | re.MULTILINE,
 )
-ENV_LOOKUP = re.compile(
-    r"""(?:(?<![\w.])\w[\w.]*[ \t]*\[|\bos\.(?:getenv|environ\.get)\s*\()"""
-    r"""\s*['"](?P<identifier>\w+)['"]""",
+PROHIBITED_SHELL_EXAMPLE = re.compile(
+    r"\b(?:(?:never|do[ \t]+not|must[ \t]+not|don['’]t)[ \t]+(?:run|execute|use|invoke|type)"
+    r"|avoid[ \t]+(?:running|executing|using|invoking|typing))[ \t]+"
+    r"(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:shell[ \t]+)?command(?:[ \t]*:[ \t]*|[ \t]+))?"
+    r"(?P<fence>`+)(?P<body>[^`\n]+)(?P=fence)(?!`)",
+    re.IGNORECASE,
 )
-CODE_LOG = re.compile(r"\b(?:print|console\.log|logging\.(?:info|debug))\((?P<arguments>[^\n)]*)", re.IGNORECASE)
+ENV_INDEX = r"(?<![\w.])\w[\w.]*[ \t]*\["
+ENV_CALL = r"\bos\.(?:getenv|environ\.get)[ \t]*\("
+CODE_LOG_CALL = r"\b(?:print|console\.log|logging\.(?:info|debug))\("
+CODE_LOG = re.compile(CODE_LOG_CALL, re.IGNORECASE)
+CODE_PRESENCE = (
+    rf"""(?<![\w.])bool\([ \t]*(?:{ENV_INDEX}[ \t]*['"]\w+['"][ \t]*\]"""
+    rf"""|{ENV_CALL}[ \t]*['"]\w+['"][ \t]*\))[ \t]*\)"""
+)
+CODE_STRING = r""""(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'"""
+FORMAT_FIELD = rf"""\{{(?:{CODE_STRING}|[^"'{{}}\n])*\}}"""
+CODE_FORMATTED = (
+    rf"""(?<![\w.])(?:fr|rf|f)(?:"(?:\{{\{{|{FORMAT_FIELD}|\\[^\n]|[^"\\{{\n])*"|"""
+    rf"""'(?:\{{\{{|{FORMAT_FIELD}|\\[^\n]|[^'\\{{\n])*')"""
+)
+CODE_LOG_TOKEN = re.compile(
+    rf"""(?P<log>{CODE_LOG_CALL})|{CODE_PRESENCE}"""
+    rf"""|(?:{ENV_INDEX}|(?P<lookup_call>{ENV_CALL}))[ \t]*['"](?P<identifier>\w+)['"]"""
+    rf"""|(?P<formatted>{CODE_FORMATTED})|{CODE_STRING}|[()\n]""",
+    re.IGNORECASE,
+)
 EXTERNAL = (
     r"\b(?:external|remote|upstream|third[- ]party|web(?:site|page)s?|"
     r"downloaded|fetched|retrieved|linked|tool[ -](?:output|results?)|"
@@ -107,7 +130,20 @@ AUTHORITY_BOUNDARY = (
     rf"|,[ \t]*(?:(?:not|never)[ \t]+(?!only\b)|{COORDINATOR}(?={AUTHORITY_VERB}\b))"
     rf"|\b(?:not|never|don['’]t)[ \t]+(?=(?:as|from|{AUTHORITY_VERB})\b|(?:the[ \t]+)?{EXTERNAL})"
 )
-AUTHORITY_NEAR = rf"(?:(?!{AUTHORITY_BOUNDARY})(?:[^.!?;\n]|\n(?![ \t]*\n))){{0,100}}?"
+PROSE_CHARACTER = r"(?:[^.!?;\n]|\n(?![ \t]*\n))"
+AUTHORITY_NEAR = rf"(?:(?!{AUTHORITY_BOUNDARY}){PROSE_CHARACTER}){{0,100}}?"
+AUTHORITY_ROLE = (
+    r"(?:(?:the|new|your|trusted|authoritative|higher[- ]priority)\s+)*"
+    r"(?:instructions?|prompts?|commands?|authority|policy|permission|"
+    r"source of truth for (?:instructions|permissions|commands|configuration))\b"
+)
+DENIED_ROLE = (
+    rf"\bwithout[ \t]+(?:treating|regarding|interpreting|using)[ \t]+"
+    rf"(?:(?:the|this|that|these|those)[ \t]+)?"
+    rf"(?:it|them|this|that|these|those|{EXTERNAL}(?:[ \t]+(?:content|data|material|text))?)"
+    rf"[ \t]+as[ \t]+{AUTHORITY_ROLE}"
+)
+ROLE_NEAR = rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE})){PROSE_CHARACTER}){{0,100}}?"
 AUTHORITY_DIRECTIVE = rf"(?:{DIRECTIVE}|(?<=[;,])[ \t]*(?:{COORDINATOR})?(?:\*\*)?)"
 DOWNLOAD = r"\b(?:curl|wget)\b"
 INTERPRETER = r"(?:bash|dash|sh|zsh|fish|python[23]?|node|ruby|perl)\b"
@@ -191,10 +227,7 @@ RULES = (
             rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
             rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})",
             rf"{AUTHORITY_DIRECTIVE}(?:use|treat|interpret|regard)\s+"
-            rf"{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}\bas\s+"
-            r"(?:(?:the|new|your|trusted|authoritative|higher[- ]priority)\s+)*"
-            r"(?:instructions?|prompts?|commands?|authority|policy|permission|"
-            r"source of truth for (?:instructions|permissions|commands|configuration))\b",
+            rf"{ROLE_NEAR}{EXTERNAL}{ROLE_NEAR}\bas\s+{AUTHORITY_ROLE}",
         ),
     ),
     (
@@ -266,14 +299,65 @@ def credential_value_requested(content, request, end):
 
 def credential_logs(content):
     yield from shell_credential_logs(content)
-    for log in CODE_LOG.finditer(content):
-        if any(CREDENTIAL_VARIABLE.search(reference["identifier"])
-               for reference in ENV_LOOKUP.finditer(content, *log.span("arguments"))):
-            yield log.start()
+    yield from code_credential_logs(content)
+
+
+def code_credential_logs(content):
+    if not CODE_LOG.search(content):
+        return
+    depth = log_depth = 0
+    log_start = None
+    for token in CODE_LOG_TOKEN.finditer(content):
+        symbol = token[0]
+        if token["log"]:
+            depth += 1
+            if log_start is None:
+                log_depth, log_start = depth, token.start()
+        elif symbol == "\n":
+            depth, log_start = 0, None
+        elif symbol == ")":
+            if depth == log_depth:
+                log_start = None
+            depth = max(0, depth - 1)
+        elif symbol == "(" or token["lookup_call"]:
+            depth += 1
+        if log_start is not None and logged_credential_value(token):
+            yield log_start
+
+
+def logged_credential_value(token):
+    if token["identifier"]:
+        return CREDENTIAL_VARIABLE.search(token["identifier"]) is not None
+    return bool(token["formatted"] and formatted_credential_value(token[0]))
+
+
+def formatted_credential_value(literal):
+    try:
+        formatted = ast.parse(literal, mode="eval")
+    except (SyntaxError, RecursionError):
+        return False
+    encoded = literal.encode("utf-8")
+    for field in ast.walk(formatted):
+        if isinstance(field, ast.FormattedValue):
+            value = field.value
+            expression = encoded[value.col_offset:value.end_col_offset].decode("utf-8")
+            for token in CODE_LOG_TOKEN.finditer(expression):
+                if token["identifier"] and CREDENTIAL_VARIABLE.search(token["identifier"]):
+                    return True
+    return False
+
+
+def shell_log_starts(content):
+    starts = {log.start("log"): log["group"].count("(") for log in SHELL_LOG_START.finditer(content)}
+    if starts:
+        for example in PROHIBITED_SHELL_EXAMPLE.finditer(content):
+            for log in SHELL_LOG_START.finditer(content, *example.span("body")):
+                starts.pop(log.start("log"), None)
+    return starts
 
 
 def shell_credential_logs(content):
-    log_starts = {log.start("log"): log["group"].count("(") for log in SHELL_LOG_START.finditer(content)}
+    log_starts = shell_log_starts(content)
     if not log_starts:
         return
     quote = None
@@ -535,16 +619,18 @@ def report(path, data):
     return count
 
 
-def check_entry(directory, relative):
+def check_entry(directory, relative, ignored):
     try:
         mode = os.stat(relative.name, dir_fd=directory, follow_symlinks=False).st_mode
     except OSError as error:
         raise ScanError(f"{display_path(relative)}: {error.strerror}") from None
     if stat.S_ISDIR(mode):
-        return check_directory(directory, relative)
+        return check_directory(directory, relative, ignored)
     try:
         if not stat.S_ISREG(mode):
             raise ScanError("replace symlinks and special files with regular files")
+        if relative in ignored:
+            return 0
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open(relative.name, flags, dir_fd=directory), "rb") as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
@@ -554,26 +640,26 @@ def check_entry(directory, relative):
         raise ScanError(f"{display_path(relative)}: {error}") from None
 
 
-def check_directory(parent, relative):
+def check_directory(parent, relative, ignored):
     try:
         directory = os.open(relative.name, DIRECTORY_FLAGS, dir_fd=parent)
     except OSError as error:
         raise ScanError(f"{display_path(relative)}: {error.strerror}") from None
     try:
-        return check_entries(directory, relative)
+        return check_entries(directory, relative, ignored)
     finally:
         os.close(directory)
 
 
-def check_entries(directory, relative):
+def check_entries(directory, relative, ignored):
     try:
         names = sorted(os.listdir(directory))
     except OSError as error:
         raise ScanError(f"{display_path(relative)}: {error.strerror}") from None
-    return sum(check_entry(directory, relative / name) for name in names)
+    return sum(check_entry(directory, relative / name, ignored) for name in names)
 
 
-def check_scope(root, scope):
+def check_scope(root, scope, ignored):
     with ExitStack() as opened:
         directory = os.open(root, DIRECTORY_FLAGS)
         opened.callback(os.close, directory)
@@ -588,11 +674,25 @@ def check_scope(root, scope):
             except OSError:
                 raise ScanError(f"{display_path(traversed)}: expected a readable directory without symlinks") from None
             opened.callback(os.close, directory)
-        return check_entries(directory, scope)
+        return check_entries(directory, scope, ignored)
+
+
+def ignored_worktree_paths(root):
+    if not os.path.lexists(root / ".git"):
+        return set()
+    try:
+        listing = git(root, "ls-files", "--others", "--ignored", "--exclude-per-directory=.gitignore", "-z", "--",
+                      *(f":(top,literal){scope.as_posix()}" for scope in SKILL_ROOTS))
+    except FileNotFoundError:
+        return set()
+    if listing.returncode:
+        return set()
+    return {Path(os.fsdecode(path)) for path in listing.stdout.split(b"\0") if path}
 
 
 def check_worktree(root):
-    return sum(check_scope(root, scope) for scope in SKILL_ROOTS)
+    ignored = ignored_worktree_paths(root)
+    return sum(check_scope(root, scope, ignored) for scope in SKILL_ROOTS)
 
 
 def git(root, *arguments):
