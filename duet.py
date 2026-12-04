@@ -9364,6 +9364,22 @@ def _maybe_print_metrics(args: argparse.Namespace,
     return print_metrics_report(json_output=bool(getattr(args, "json_output", False)))
 
 
+_ADD_DIR_HELP = (
+    "extra path claude/gemini/agy/copilot may access outside cwd. "
+    "Repeatable. Claude, Antigravity, and Copilot receive --add-dir. "
+    "Gemini receives --include-directories. YAML key: `add_dirs:` (list)."
+)
+_REASONING_HELP = (
+    "reasoning effort for both agents. Codex: passes "
+    "`-c model_reasoning_effort=<v>` unchanged. Claude: "
+    "passes `--effort <v>` (minimal → low) and adds high/xhigh/max prompt nudges. "
+    "Copilot: passes `--effort <v>` (minimal → none). "
+    "Antigravity (agy): passes low, medium, high, xhigh, and max "
+    "unchanged with `--effort` and rejects minimal. "
+    "Gemini: no effort flag; high/xhigh/max are prompt nudges only."
+)
+
+
 def _build_arg_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         description="duet — two CLI agents in conversation, with per-agent session memory.")
@@ -9459,20 +9475,9 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                          "which is durable across reboots and OS temp-dir cleaners. "
                          "Pass /tmp or $TMPDIR to mimic the pre-fix throwaway behavior.")
     ap.add_argument("--add-dir", action="append", metavar="PATH", default=None,
-                    dest="add_dirs",
-                    help="extra path claude/gemini/agy/copilot may access outside cwd. "
-                         "Repeatable. Claude, Antigravity, and Copilot receive --add-dir. "
-                         "Gemini receives --include-directories. YAML key: "
-                         "`add_dirs:` (list).")
+                    dest="add_dirs", help=_ADD_DIR_HELP)
     ap.add_argument("--reasoning", choices=REASONING_LEVELS, default=None,
-                    help="reasoning effort for both agents. Codex: passes "
-                         "`-c model_reasoning_effort=<v>` unchanged. Claude: "
-                         "passes `--effort <v>` "
-                         "(minimal → low) and adds high/xhigh/max prompt nudges. "
-                         "Copilot: passes `--effort <v>` (minimal → none). "
-                         "Antigravity (agy): passes low, medium, high, xhigh, and max "
-                         "unchanged with `--effort` and rejects minimal. "
-                         "Gemini: no effort flag; high/xhigh/max are prompt nudges only.")
+                    help=_REASONING_HELP)
     codex_fast_group = ap.add_mutually_exclusive_group()
     codex_fast_group.add_argument(
         "--codex-fast", action="store_true", dest="codex_fast",
