@@ -9460,8 +9460,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                          "Pass /tmp or $TMPDIR to mimic the pre-fix throwaway behavior.")
     ap.add_argument("--add-dir", action="append", metavar="PATH", default=None,
                     dest="add_dirs",
-                    help="extra path claude/gemini/copilot may access outside cwd. "
-                         "Repeatable. Claude and Copilot receive --add-dir; "
+                    help="extra path claude/gemini/agy/copilot may access outside cwd. "
+                         "Repeatable. Claude, Antigravity, and Copilot receive --add-dir. "
                          "Gemini receives --include-directories. YAML key: "
                          "`add_dirs:` (list).")
     ap.add_argument("--reasoning", choices=REASONING_LEVELS, default=None,
@@ -9470,6 +9470,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                          "passes `--effort <v>` "
                          "(minimal → low) and adds high/xhigh/max prompt nudges. "
                          "Copilot: passes `--effort <v>` (minimal → none). "
+                         "Antigravity (agy): passes low, medium, high, xhigh, and max "
+                         "unchanged with `--effort` and rejects minimal. "
                          "Gemini: no effort flag; high/xhigh/max are prompt nudges only.")
     codex_fast_group = ap.add_mutually_exclusive_group()
     codex_fast_group.add_argument(
