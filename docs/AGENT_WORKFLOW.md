@@ -38,6 +38,14 @@ skill snapshot before each commit, opt in with `make install-skill-security-hook
 The installer does not replace an existing hook or a configured `core.hooksPath`.
 Native approval and published audits remain separate from this check.
 
+The local gate flags known patterns for credential exposure (W007), external
+content treated as authority (W011), and remote instructions or configuration
+used at runtime (W012). Findings identify paths, lines, and rules without
+printing source text. The check does not detect every unsafe instruction, test
+credentials or APIs, or guarantee a pass from a remote audit. It scans UTF-8
+files up to 1 MiB in the skill trees. Inspect unreadable content and symlinks
+before proceeding.
+
 Then push the branch and open a PR against `main`:
 
 ```sh

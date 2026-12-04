@@ -2,6 +2,7 @@
 """Check Duet's skill trees for specific unsafe patterns without executing them."""
 
 import argparse
+from bisect import bisect_left
 from contextlib import ExitStack
 import os
 from pathlib import Path
@@ -41,12 +42,12 @@ DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 DIRECTIVE = r"(?:^[ \t]*(?:(?:[-*+>]|\d+[.)])[ \t]+)?|(?<=[.!?])[ \t]+)(?:\*\*)?"
 NEAR = r"(?:[^.!?;\n]|\n(?![ \t]*\n)){0,100}?"
 CREDENTIAL = (
-    r"\b(?:api[ _-]?keys?|access[ _-]?tokens?|auth(?:entication)?[ _-]?tokens?|"
+    r"\b(?:api[ _-]?(?:keys?|tokens?)|(?:github|access)[ _-]?tokens?|auth(?:entication)?[ _-]?tokens?|"
     r"bearer[ _-]?tokens?|passwords?|(?:session|browser|auth) cookies?|"
     r"private keys?|(?:client|oauth) secrets?|credentials?)\b"
 )
 CREDENTIAL_VARIABLE = (
-    r"[A-Z_\d]*(?:API_KEY|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|PRIVATE_KEY|"
+    r"[A-Z_\d]*(?:API_KEY|API_TOKEN|ACCESS_TOKEN|AUTH_TOKEN|PASSWORD|PRIVATE_KEY|"
     r"CLIENT_SECRET|SESSION_COOKIE|GITHUB_TOKEN|GH_TOKEN|AWS_SECRET_ACCESS_KEY)"
     r"[A-Z_\d]*"
 )
@@ -64,8 +65,32 @@ EXTERNAL_LOCATION = rf"(?:{EXTERNAL}|https?://)"
 CONTROL = r"\b(?:instructions?|prompts?|commands?|execution rules?|permissions?|(?:control |runtime )?config(?:uration)?)\b"
 DOWNLOAD = r"\b(?:curl|wget)\b"
 INTERPRETER = r"(?:bash|dash|sh|zsh|fish|python[23]?|node|ruby|perl)\b"
-ENDPOINT = r"""https?://[^\s`"'<>)]*(?:/api(?:[/.?]|\b)|\.(?:json|ya?ml|toml)\b)[^\s`"'<>)]*"""
 RUNTIME_OPTION = r"\b(?:models?|providers?|variants?|(?:reasoning[ _-])?effort|permissions?|sandbox|settings?)\b"
+W012_MESSAGE = "Keep executable instructions and configuration in a reviewed local resource."
+URL = re.compile(r"""https?://[^\s`"'<>()[\]]+""", re.IGNORECASE)
+CATALOG_DIRECTIVE = re.compile(
+    rf"{DIRECTIVE}(?:use|read|fetch|download|query)\s+[^.\n]{{0,80}}?$", re.IGNORECASE | re.MULTILINE,
+)
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)|\n[ \t]*\n")
+CATALOG_REFERENCE = re.compile(
+    r"[ \t]*(?:\n[ \t]*)?(?:its\b|from\s+(?:it\b|the\s+(?:catalog|endpoint|response)\b)|use\s+its\b)",
+    re.IGNORECASE,
+)
+RUNTIME_DECISION = re.compile(
+    rf"\b(?:choose|select|derive|set|override|configure)\s+{NEAR}{RUNTIME_OPTION}", re.IGNORECASE,
+)
+SHELL_MARK = re.compile(r"""\\.|\|\||&&|['"&;|\n]""")
+SHELL_DOWNLOAD = re.compile(DOWNLOAD, re.IGNORECASE)
+SHELL_OUTPUT = re.compile(r"""(?<!\S)(?:--output|-[oO])[ \t=]+["']?([^\s"'`]+)""")
+SHELL_EXECUTION = re.compile(
+    rf"""^[ \t]*(?:sudo[ \t]+)?(?:{INTERPRETER}|source\b|eval\b)(?:[ \t]+-[\w-]+)*"""
+    rf"""(?:[ \t]+["']?([^\s"'`]+))?""",
+    re.IGNORECASE,
+)
+SHELL_SUBSTITUTION = re.compile(
+    rf"""(?:{INTERPRETER}|\bsource|\beval|(?<!\S)\.)(?:[ \t]+-[\w-]+)*[ \t]+["']?[<$]\([ \t]*{DOWNLOAD}""",
+    re.IGNORECASE,
+)
 
 RULES = (
     (
@@ -97,21 +122,14 @@ RULES = (
     ),
     (
         "W012",
-        "Keep executable instructions and configuration in a reviewed local resource.",
+        W012_MESSAGE,
         (
             rf"{DIRECTIVE}(?:import|load)\s+"
             rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}(?:{EXTERNAL}|https?://))",
             rf"{DIRECTIVE}(?:fetch|download|retrieve)\s+"
             rf"(?:{NEAR}{EXTERNAL}{NEAR}{CONTROL}|{NEAR}{CONTROL}{NEAR}(?:{EXTERNAL}|https?://))"
             rf"{NEAR}\b(?:to[ \t]+(?:run|execute|load|apply|set|configure)|at runtime)\b",
-            rf"{DIRECTIVE}(?:use|read|fetch|download|query)\s+[^\n.]{{0,80}}?{ENDPOINT}"
-            rf"(?:[^\n]|\n(?![ \t]*\n)){{0,240}}?\b(?:choose|select|derive|set|override|configure)\s+{NEAR}{RUNTIME_OPTION}",
-            rf"{DOWNLOAD}[^\n|;]{{0,2000}}\|[ \t]*(?:sudo[ \t]+)?(?:{INTERPRETER}|eval\b|source\b)",
-            rf"(?:{INTERPRETER}|\bsource|\beval|(?<!\S)\.)[ \t]+[\x22']?[<$]\([ \t]*{DOWNLOAD}",
             rf"""\b(?:exec|eval|(?:yaml|json)\.loads?)\([ \t]*(?:requests\.get|urlopen|urllib\.request\.urlopen)\(""",
-            rf"{DOWNLOAD}[^\n|;]{{0,2000}}(?:--output|(?<!\w)-o)[ \t=]+"
-            rf"[\x22']?(?P<download_path>[^\s\x22';|&]+)[\x22']?(?:[ \t][^\n;|&]{{0,2000}})?"
-            rf"(?:&&|;)\s*(?:{INTERPRETER}|source\b)[ \t]+[\x22']?(?P=download_path)(?=[\s\x22';|`]|$)",
         ),
     ),
 )
@@ -130,6 +148,86 @@ def display_path(path):
     return label if label.isprintable() else ascii(label)
 
 
+def url_prose(content):
+    catalog_urls = []
+    prose = []
+    cursor = 0
+    for match in URL.finditer(content):
+        value = match[0].rstrip(".,;!?")
+        end = match.start() + len(value)
+        scheme, _, address = value.partition("://")
+        _, _, path = address.partition("/")
+        path = path.split("?", 1)[0].split("#", 1)[0].lower()
+        if "api" in path.split("/") or path.endswith((".json", ".yaml", ".yml", ".toml")):
+            catalog_urls.append((match.start(), end))
+        prose.extend((content[cursor:match.start()], scheme + "://" + " " * len(address)))
+        cursor = end
+    prose.append(content[cursor:])
+    return "".join(prose), catalog_urls
+
+
+def catalog_decisions(prose, catalog_urls):
+    for start, end in catalog_urls:
+        directive = CATALOG_DIRECTIVE.search(prose, max(0, start - 100), start)
+        if directive is None:
+            continue
+        limit = min(len(prose), end + 240)
+        sentence = SENTENCE_END.search(prose, end, limit)
+        sentence_end = sentence.start() if sentence else limit
+        if RUNTIME_DECISION.search(prose, end, sentence_end):
+            yield directive.start()
+        elif sentence and not sentence[0].startswith("\n"):
+            # A later decision needs an explicit reference back to the catalog.
+            reference = CATALOG_REFERENCE.match(prose, sentence.end(), limit)
+            if reference:
+                next_sentence = SENTENCE_END.search(prose, reference.end(), limit)
+                if RUNTIME_DECISION.search(prose, reference.end(), next_sentence.start() if next_sentence else limit):
+                    yield directive.start()
+
+
+def shell_segments(content):
+    start = 0
+    quote = None
+    for marker in SHELL_MARK.finditer(content):
+        symbol = marker[0]
+        if symbol == "\n":
+            yield start, marker.start(), symbol
+            start = marker.end()
+            quote = None
+        elif quote:
+            if symbol == quote:
+                quote = None
+        elif symbol in ("'", '"'):
+            if symbol == '"' or marker.start() == start or not content[marker.start() - 1].isalnum():
+                quote = symbol
+        elif not symbol.startswith("\\"):
+            yield start, marker.start(), symbol
+            start = marker.end()
+    yield start, len(content), ""
+
+
+def shell_downloads(content):
+    # Inspect only adjacent segments. The downloaded path must match the executed path.
+    previous_start = None
+    previous_output = set()
+    previous_separator = None
+    for start, end, separator in shell_segments(content):
+        if previous_start is not None:
+            command = content[start:end]
+            if separator == "\n" and not command.strip():
+                continue
+            execution = SHELL_EXECUTION.match(command)
+            if execution and (previous_separator == "|" or execution[1] in previous_output):
+                yield previous_start
+        download = SHELL_DOWNLOAD.search(content, start, end) if separator in ("|", "&&", ";") else None
+        previous_start = download.start() if download else None
+        previous_output = (
+            {output[1] for output in SHELL_OUTPUT.finditer(content, download.end(), end)}
+            if download and separator in ("&&", ";") else set()
+        )
+        previous_separator = separator
+
+
 def scan_text(data):
     if len(data) > MAX_BYTES:
         raise ScanError("file exceeds the 1 MiB scan limit")
@@ -141,12 +239,24 @@ def scan_text(data):
         raise ScanError("file contains a NUL byte")
     # Keep offsets so shell line continuations produce the original source line.
     joined = re.sub(r"\\[ \t]*\r?\n", lambda match: " " * len(match[0]), content)
+    prose, catalog_urls = url_prose(joined)
+    newlines = [index for index, character in enumerate(content) if character == "\n"]
     findings = {
-        (content.count("\n", 0, match.start()) + 1, code, message)
+        (bisect_left(newlines, match.start()) + 1, code, message)
         for code, message, rules in COMPILED_RULES
         for rule in rules
-        for match in rule.finditer(joined)
+        for match in rule.finditer(prose if code == "W012" else joined)
     }
+    positions = (
+        catalog_decisions(prose, catalog_urls),
+        shell_downloads(joined),
+        (match.start() for match in SHELL_SUBSTITUTION.finditer(joined)),
+    )
+    findings.update(
+        (bisect_left(newlines, position) + 1, "W012", W012_MESSAGE)
+        for group in positions
+        for position in group
+    )
     return sorted(findings)
 
 
@@ -161,8 +271,11 @@ def report(path, data):
 def check_entry(directory, relative):
     try:
         mode = os.stat(relative.name, dir_fd=directory, follow_symlinks=False).st_mode
-        if stat.S_ISDIR(mode):
-            return check_directory(directory, relative)
+    except OSError as error:
+        raise ScanError(f"{display_path(relative)}: {error.strerror}") from None
+    if stat.S_ISDIR(mode):
+        return check_directory(directory, relative)
+    try:
         if not stat.S_ISREG(mode):
             raise ScanError("replace symlinks and special files with regular files")
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -175,11 +288,22 @@ def check_entry(directory, relative):
 
 
 def check_directory(parent, relative):
-    directory = os.open(relative.name, DIRECTORY_FLAGS, dir_fd=parent)
     try:
-        return sum(check_entry(directory, relative / name) for name in sorted(os.listdir(directory)))
+        directory = os.open(relative.name, DIRECTORY_FLAGS, dir_fd=parent)
+    except OSError as error:
+        raise ScanError(f"{display_path(relative)}: {error.strerror}") from None
+    try:
+        return check_entries(directory, relative)
     finally:
         os.close(directory)
+
+
+def check_entries(directory, relative):
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError as error:
+        raise ScanError(f"{display_path(relative)}: {error.strerror}") from None
+    return sum(check_entry(directory, relative / name) for name in names)
 
 
 def check_scope(root, scope):
@@ -197,7 +321,7 @@ def check_scope(root, scope):
             except OSError:
                 raise ScanError(f"{display_path(traversed)}: expected a readable directory without symlinks") from None
             opened.callback(os.close, directory)
-        return sum(check_entry(directory, scope / name) for name in sorted(os.listdir(directory)))
+        return check_entries(directory, scope)
 
 
 def check_worktree(root):
@@ -219,6 +343,7 @@ def git(root, *arguments):
 def check_index(root):
     # Include exact ancestors so a staged symlink cannot replace an entire tree.
     ancestors = {parent for scope in SKILL_ROOTS for parent in scope.parents if parent != Path(".")}
+    protected_directories = ancestors.union(SKILL_ROOTS)
     pathspecs = [f":(top,literal){scope.as_posix()}" for scope in SKILL_ROOTS]
     pathspecs.extend(f":(top,glob){parent.as_posix()}" for parent in sorted(ancestors))
     listing = git(root, "ls-files", "--stage", "-z", "--", *pathspecs)
@@ -227,11 +352,13 @@ def check_index(root):
     findings = 0
     for record in listing.stdout.split(b"\0")[:-1]:
         metadata, raw_path = record.split(b"\t", 1)
-        mode, blob, stage = metadata.split()
         path = Path(os.fsdecode(raw_path))
+        if path not in protected_directories and not any(scope in path.parents for scope in SKILL_ROOTS):
+            continue
+        mode, blob, stage = metadata.split()
         if stage != b"0":
             raise ScanError(f"{display_path(path)}: resolve the index conflict before committing")
-        if mode not in (b"100644", b"100755") or path in ancestors or path in SKILL_ROOTS:
+        if mode not in (b"100644", b"100755") or path in protected_directories:
             raise ScanError(f"{display_path(path)}: replace symlinks and special files with regular skill files")
         size = git(root, "cat-file", "-s", blob.decode("ascii"))
         if size.returncode or not size.stdout.strip().isdigit():
