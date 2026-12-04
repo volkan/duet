@@ -55,6 +55,8 @@ jobs:
           python-version: "3.11"
       - name: Source metadata and manifest validation
         run: make distribution-check
+      - name: Skill security check
+        run: make skill-security-check
       - name: Validate and export ChatGPT plugin packages
         run: make chatgpt-plugin chatgpt-plugin-public
       - name: Install build frontend

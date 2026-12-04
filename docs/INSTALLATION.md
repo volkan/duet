@@ -19,10 +19,10 @@ Use Python 3.9+ and Git. Install and sign in to the CLIs for your chosen pair:
 | OpenCode, when used as a host or backend | [OpenCode setup](https://opencode.ai/v2/docs/) |
 | Antigravity CLI, when used as a backend | [Antigravity setup and sign-in](https://antigravity.google/docs/install?tab=cli) |
 
-For the default Claude + Codex review, start `claude` and `codex` once and
-complete their sign-in flows. A desktop app alone does not put its CLI on
-PATH. Only have Codex? Use the [Codex-only review](USAGE.md#codex-only-review)
-recipe, which needs no Claude installation. Custom pairs need their selected
+For the default Claude + Codex review, complete sign-in through `claude` and
+`codex`. A desktop app alone does not put its CLI on PATH. Only have Codex? Use the
+[Codex-only review](USAGE.md#codex-only-review) recipe, which needs no Claude
+installation. Custom pairs need their selected
 backend CLIs. For Antigravity, confirm `agy` is on PATH in the environment
 that starts Duet. See [Antigravity peers](USAGE.md#antigravity-peers).
 

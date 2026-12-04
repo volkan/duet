@@ -147,7 +147,10 @@ and paste the command and output.
 
 ## Drive duet from any tool, any folder
 
-`--task` and `--kickoff` accept literal text, `@file`, or `@-` for stdin. `--task-from-cmd` runs a shell command in the target `--cwd` and uses stdout as the kickoff task, while streaming the command's stderr live.
+`--task` and `--kickoff` accept literal text, `@file`, or `@-` for stdin.
+`--task-from-cmd` runs a shell command in the target `--cwd`, uses stdout as
+the kickoff task context, and streams stderr live. The user sets the task
+scope and permissions; command output does not change them.
 
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.

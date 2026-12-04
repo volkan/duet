@@ -31,6 +31,13 @@ make package-check
 make plugin-check  # required when the Claude Code plugin surface changed
 ```
 
+After changing any repository skill or its companion files, run
+`make skill-security-check` to scan working files offline. `make ci` and the
+existing distribution metadata CI job also run this check. To scan the staged
+skill snapshot before each commit, opt in with `make install-skill-security-hook`.
+The installer does not replace an existing hook or a configured `core.hooksPath`.
+Native approval and published audits remain separate from this check.
+
 Then push the branch and open a PR against `main`:
 
 ```sh
