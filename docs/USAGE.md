@@ -577,6 +577,8 @@ duet --lead codex:coder --partner agy:reviewer \
 ```
 
 Use `--permission-mode plan` to select Antigravity's read-only tool profile.
+Duet accepts `default`, `acceptEdits`, `plan`, and `bypassPermissions` for
+Antigravity. It rejects unknown values before launch.
 Give a plan-mode reviewer the patch or changed file paths. Duet supplies the
 peer's working directory for absolute file reads. The regular profile includes
 editing and terminal tools. For headless shell checks, permit the required

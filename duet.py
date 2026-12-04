@@ -689,13 +689,13 @@ def validate_config(cfg: DuetConfig,
 
 def _validate_native_backend_config(agent: Agent, cfg: DuetConfig,
                                     parser: Optional[argparse.ArgumentParser]) -> None:
-    reasoning = effective_reasoning(agent, cfg.reasoning)
     try:
         if agent.backend == "agy":
-            _agy_requested_options(agent, reasoning, cfg.permission_mode == "plan",
+            _agy_requested_options(agent, _agy_config_reasoning(agent, cfg),
+                                   _agy_plan_mode(cfg.permission_mode),
                                    check_receipt=not cfg.dry_run)
         elif agent.backend == "zcode":
-            _zcode_requested_selection(agent, reasoning)
+            _zcode_requested_selection(agent, effective_reasoning(agent, cfg.reasoning))
     except ValueError as exc:
         _config_error(str(exc), parser)
 
@@ -3600,6 +3600,25 @@ def _agy_record_receipt(directory: pathlib.Path, conversation: str, name: str, p
             raise ValueError("Antigravity returned a conversation ID Duet has already recorded") from exc
 
 
+def _agy_reasoning_level(value: object) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str) or value not in AGY_REASONING_MAP:
+        raise ValueError("Antigravity reasoning must be low, medium, high, xhigh, or max")
+    return value
+
+
+def _agy_config_reasoning(agent: Agent, cfg: DuetConfig) -> Optional[str]:
+    value = agent.reasoning_effort if agent.reasoning_effort is not None else cfg.reasoning
+    return _agy_reasoning_level(value)
+
+
+def _agy_plan_mode(value: object) -> bool:
+    if not isinstance(value, str) or value not in SAFE_CONTINUE_PERMISSION_MODES | {"bypassPermissions"}:
+        raise ValueError("Antigravity permission_mode must be default, acceptEdits, plan, or bypassPermissions")
+    return value == "plan"
+
+
 def _agy_requested_options(agent: Agent, reasoning: Optional[str],
                            plan: bool, *, check_receipt: bool) -> tuple[list[str], Optional[str]]:
     options = _delegation_safe_extra_args(agent)
@@ -3614,10 +3633,9 @@ def _agy_requested_options(agent: Agent, reasoning: Optional[str],
         options += ["--conversation", conversation]
     if agent.model:
         options += ["--model", agent.model]
-    if reasoning is not None:
-        if reasoning not in AGY_REASONING_MAP:
-            raise ValueError("Antigravity reasoning must be low, medium, high, xhigh, or max")
-        options += ["--effort", AGY_REASONING_MAP[reasoning]]
+    level = _agy_reasoning_level(reasoning)
+    if level is not None:
+        options += ["--effort", AGY_REASONING_MAP[level]]
     return options, name
 
 
@@ -3730,8 +3748,8 @@ def _call_agy_backend(agent: Agent, system_prompt: str, message: str,
                       stderr_log_path: Optional[pathlib.Path],
                       pid_file_path: Optional[pathlib.Path],
                       reasoning: Optional[str]) -> tuple[str, Optional[str]]:
-    plan = cfg.permission_mode == "plan"
     try:
+        plan = _agy_plan_mode(cfg.permission_mode)
         options, saved_name = _agy_requested_options(agent, reasoning, plan,
                                                      check_receipt=not cfg.dry_run)
         name = saved_name or f"duet-{uuid.uuid4().hex}"
@@ -4310,6 +4328,13 @@ def call_agent(agent: Agent, message: str, cfg: DuetConfig, first_turn_for_agent
                turn_label: Optional[str] = None) -> str:
     agent.last_call_metrics = {}
     agent.last_tool_denials = None
+    if agent.backend == "agy":
+        try:
+            reasoning = _agy_config_reasoning(agent, cfg)
+        except ValueError as exc:
+            raise AgentRunError(FINISHED_AGENT_ERROR, str(exc)) from exc
+    else:
+        reasoning = effective_reasoning(agent, cfg.reasoning)
     metrics_enabled = getattr(cfg, "metrics_enabled", True)
     sys_prompt = agent.system_prompt(cfg.sentinel, recap=cfg.recap)
     if cfg.finding_reports:
@@ -4322,7 +4347,6 @@ def call_agent(agent: Agent, message: str, cfg: DuetConfig, first_turn_for_agent
             agent.backend != "codex" or not first_turn_for_agent
         )
         agent.last_call_metrics["call_mode"] = "resume" if resuming else "fresh"
-    reasoning = effective_reasoning(agent, cfg.reasoning)
     # Per-turn stderr log + pid file land in the run dir for forensics +
     # liveness checks, sortable by turn number. The pid file is the only
     # reliable signal for "is the agent still alive?" when stderr goes

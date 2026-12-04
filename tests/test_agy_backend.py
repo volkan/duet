@@ -294,6 +294,27 @@ class AgyBackendTests(unittest.TestCase):
                     duet.validate_config(self.cfg)
                 run.assert_not_called()
 
+    def test_invalid_reasoning_is_rejected_with_metrics_enabled(self):
+        self.cfg.metrics_enabled = True
+        for value in ([], ["high"], {"level": "high"}, 1, "hgh"):
+            with self.subTest(value=value), mock.patch.object(duet, "_run") as run:
+                self.agent.reasoning_effort = value
+                with self.assertRaisesRegex(SystemExit, "Antigravity reasoning must be"):
+                    duet.validate_config(self.cfg)
+                with self.assertRaisesRegex(duet.AgentRunError, "Antigravity reasoning must be"):
+                    self.call()
+                run.assert_not_called()
+
+    def test_invalid_permission_mode_stops_before_config_or_direct_launch(self):
+        for value in ("plna", None, ["plan"], {"mode": "plan"}):
+            with self.subTest(value=value), mock.patch.object(duet, "_run") as run:
+                self.cfg.permission_mode = value
+                with self.assertRaisesRegex(SystemExit, "Antigravity permission_mode must be"):
+                    duet.validate_config(self.cfg)
+                with self.assertRaisesRegex(duet.AgentRunError, "Antigravity permission_mode must be"):
+                    self.call()
+                run.assert_not_called()
+
     def test_dry_run_hides_prompt_and_does_not_start_cli(self):
         self.cfg.dry_run = True
         with mock.patch.object(duet, "_run") as run:
