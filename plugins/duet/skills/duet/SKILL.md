@@ -1,6 +1,6 @@
 ---
 name: duet
-description: Run and supervise the Duet two-agent CLI harness from Codex, Claude Code, OpenCode, or ZCode. Use for duet loops, Claude/Codex review-and-fix runs, or handing an upstream command to Duet.
+description: Run and supervise the Duet two-agent CLI harness from Codex, Claude Code, OpenCode, or ZCode. Use for review-only and review-and-fix loops or to hand an upstream command to Duet.
 ---
 
 # Duet
@@ -30,8 +30,21 @@ command -v duet
 If it is missing, stop and tell the user to install `duet-cli` with `pipx
 install duet-cli`, `uv tool install duet-cli`, or `make install` from a clone.
 
-The plain Duet request uses the Claude-plus-Codex `review` recipe. For that
-default only, also require:
+Choose the workflow from the user's request:
+
+- **Review only.** For a review or second opinion without edits, use two
+  reviewers. Preserve the requested backends and models. The Codex-only
+  example below needs one signed-in Codex CLI. Apply each backend's native
+  read-only controls. If a requested backend cannot enforce a required
+  restriction, report that limit before launch.
+- **Review and fix.** For implementation or fixes, use a reviewer and a coder.
+  A bare Duet request keeps the default Claude-plus-Codex `review` recipe.
+  For a Codex-only review and fix, use `codex-review`.
+
+If the user asks for review only and names a recipe that can edit files,
+clarify the intended workflow before launch.
+
+For the default recipe, also require:
 
 ```bash
 command -v claude
@@ -49,13 +62,7 @@ require Claude or Codex merely because they are defaults when the requested
 configuration does not use them. Check `git` too when the requested setup uses
 a worktree.
 
-The plain request uses this Claude-plus-Codex review recipe. If the user
-explicitly asks for a Codex-only review, says they do not have Claude, asks for
-two Codex models, or names `--recipe codex-review`, use the Codex-only recipe
-below instead. In that case check only `git`, `codex`, and `duet`; do not
-require Claude and do not silently change an explicitly chosen topology.
-
-For that Codex-only path, check:
+For the Codex-only examples below, check:
 
 ```bash
 command -v git
@@ -83,7 +90,24 @@ DUET_CONTROL_DIR=$(mktemp -d)
 DUET_RUN_INFO="$DUET_CONTROL_DIR/run.json"
 ```
 
-For the default review loop, launch:
+### Review only
+
+For two Codex reviewers, use the user's actual review target in `--task`.
+This example reviews staged changes and stores the report outside the checkout:
+
+```bash
+duet --lead codex:reviewer --partner codex:reviewer --sandbox read-only \
+  --no-worktree --turns 4 --finding-reports --runs-dir "$DUET_CONTROL_DIR/runs" \
+  --run-info-file "$DUET_RUN_INFO" --task "Review only the staged changes. Report findings with evidence."
+```
+
+For a Claude or Antigravity reviewer, use `--permission-mode plan`.
+`--sandbox read-only` applies to Codex. For other requested backends,
+check their permission limits before choosing the launch.
+
+### Review and fix
+
+For the default Claude reviewer and Codex coder, launch:
 
 ```bash
 duet --recipe review --run-info-file "$DUET_RUN_INFO"
@@ -98,7 +122,7 @@ values. Duet runs that kickoff with JSON output, requests
 `--permission-mode plan` for a `plan` run and `default` otherwise, and counts
 its tool denials.
 
-For a Codex-only review, launch:
+For a Codex-only review and fix, launch:
 
 ```bash
 duet --recipe codex-review --run-info-file "$DUET_RUN_INFO"
@@ -117,6 +141,8 @@ force a particular model.
 If this recipe is not listed by `duet --help`, stop and report that the
 installed CLI does not support it. A current checkout can provide the recipe
 through `make install` or its Python entry point.
+
+### Upstream command
 
 For a custom upstream command, launch:
 
@@ -178,19 +204,12 @@ URLs, ask the user for a source checkout or the file.
 - The partner speaks first (in a config file, the second agent in `agents`); put
   the opening agent there. Exception: the `codex-review` recipe, whose lead
   speaks first.
-- Brief: `--task @FILE`, with the diff or other context inside: peers usually
-  have no network. Every peer gets the file; leave secrets out.
+- Use `--task @FILE` for a brief with a diff or other context. On a fresh
+  run, each peer receives the original brief on its first turn. The second
+  speaker also gets the latest peer reply. Released CLIs through 0.2.30 send
+  the brief directly only to the opening peer. Leave secrets out of the brief.
 - Label claims `L1`, `L2`, and so on: every release accepts that form; older
   releases drop a findings block with any other ID.
-
-Read-only two-reviewer shape (`--no-worktree` shows uncommitted changes; add
-model flags only for models the user named):
-
-```bash
-duet --lead codex:reviewer --partner codex:reviewer --sandbox read-only \
-  --no-worktree --turns 4 --finding-reports --task @"$DUET_CONTROL_DIR/brief.md" \
-  --cwd "$(pwd)" --runs-dir "$(pwd)/.duet/runs" --run-info-file "$DUET_RUN_INFO"
-```
 
 ## Codex host approval
 

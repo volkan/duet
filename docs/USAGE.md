@@ -15,7 +15,8 @@ layout, `--status` mode, force prompt, and session memory.
 - [Real loop test](#real-loop-test)
 - [Same-backend peering](#same-backend-peering)
 - [Antigravity peers](#antigravity-peers)
-- [Codex-only review](#codex-only-review)
+- [Review only](#review-only)
+- [Review and fix with Codex only](#codex-only-review)
 - [Subagent policy](SUBAGENTS.md)
 - [CLI flags](#cli-flags)
 - [Output layout and status mode](#output-layout-and-status-mode)
@@ -148,6 +149,11 @@ and paste the command and output.
 ## Drive duet from any tool, any folder
 
 `--task` and `--kickoff` accept literal text, `@file`, or `@-` for stdin. `--task-from-cmd` runs a shell command in the target `--cwd` and uses stdout as the kickoff task, while streaming the command's stderr live.
+
+In a fresh run with two new sessions, Duet sends the selected opening brief
+to both peers on their first turns. The second peer also receives the first
+peer's reply. Later turns use the latest handoff. Published releases through
+0.2.30 sent the brief directly to the opening peer only.
 
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.
@@ -590,6 +596,19 @@ selected model and account. Duet rejects `minimal` for Antigravity. Omit
 effort to use the native default for the selected model. See
 [Antigravity's headless options](https://antigravity.google/docs/cli/headless/).
 
+### Review only
+
+Use the [README command](../README.md#review-only) to review staged changes
+with two Codex reviewers. The Codex sandbox is read-only. Duet writes the
+transcript and finding report to the private directory you pass to `--runs-dir`.
+Read `review.md` there or run `duet --report RUN` with the printed run path.
+Check the findings against the evidence before acting on them.
+
+Name the exact diff, commit, or files to review in `--task`. The partner
+speaks first in this explicit pairing. To select different models, pass
+`--lead-model` and `--partner-model` with IDs your Codex CLI accepts.
+See [FINDINGS.md](FINDINGS.md) for what the report records.
+
 ### Codex-only review
 
 The `codex-review` recipe starts a Codex reviewer, then hands its findings to
@@ -613,8 +632,8 @@ python3 duet.py --recipe codex-review --cwd /path/to/your/project \
     --reasoning high
 ```
 
-Here Astra reviews first and Sol implements supported fixes. The coder can
-change the recipe worktree. The pairing is an example, not a quality recommendation.
+Here Astra reviews first and Sol implements supported fixes in the recipe
+worktree. Inspect the changes before merging.
 Omit both model flags to use Codex's configured default in two sessions. You
 can also pass another string the Codex CLI accepts. Run `codex debug models` to
 list the catalog as JSON, with `slug`, `visibility`, and
@@ -626,24 +645,10 @@ that sign-in, without a separate API key. Both sessions use the account's
 usage allowance. [Model availability](https://learn.chatgpt.com/docs/models)
 depends on account, rollout, and client; Duet does not bypass those limits.
 
-For two opinions without implementation, use reviewer roles for both slots
-and a read-only sandbox. This explicit form also works without the new recipe:
-
-```bash
-duet --lead codex:reviewer --partner codex:reviewer \
-    --lead-model gpt-6-astra --partner-model gpt-5.6-sol \
-    --sandbox read-only --turns 4 \
-    --task "Review the latest commit without editing files. Compare findings, cite evidence, and keep unresolved questions visible."
-```
-
-The explicit form starts with the partner, so Sol reviews first here. Add
-`--finding-reports` on builds that support reports. Separate sessions and model
-names do not establish independent correctness; use project checks and inspect
-the evidence. These are collaborative turns, not a controlled model benchmark.
-
 The `review` recipe remains the Claude + Codex workflow. Changing only its
 `--lead` and `--partner` flags still leaves its Claude `/review` kickoff in
-place; use `codex-review` or an explicit task as above to avoid that dependency.
+place. Use `codex-review` for Codex-only fixes or the [explicit pairing](#review-only)
+for a Codex-only review without edits.
 
 ### Review recipe kickoff
 

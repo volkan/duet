@@ -91,9 +91,10 @@ and [custom command reference](https://opencode.ai/docs/commands/).
 
 ## Run It
 
-Use the shared skill natively with a request such as “Use the duet skill to
-review this change.” The optional `/duet` wrapper loads that skill and passes
-`$ARGUMENTS` through to it.
+For findings only, ask “Use Duet to review the staged changes with two Codex
+reviewers. Report findings only.” See [Review only](USAGE.md#review-only).
+The optional `/duet` wrapper loads the shared skill and passes `$ARGUMENTS`
+through to it.
 
 In the OpenCode TUI, invoke the command:
 
@@ -108,7 +109,7 @@ duet directly):
 duet --task-from-cmd 'npm test 2>&1' --turns 4
 ```
 
-Plain `/duet` runs the default review recipe:
+Plain `/duet` runs the default review and fix recipe.
 
 ```bash
 duet --recipe review

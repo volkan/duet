@@ -12,6 +12,8 @@ Install the shared skill as described in [Installation](INSTALLATION.md#shared-s
 See its [CLI checks](../plugins/duet/skills/duet/SKILL.md#prerequisites) before
 launch. Command examples may differ from installed CLI versions.
 In ZCode, invoke `/skill duet` followed by the task or Duet arguments.
+Specify the review target and whether you want findings only or fixes.
+See [Review only](USAGE.md#review-only) and [Review and fix](../README.md#review-and-fix).
 
 For a `/duet` shortcut, run these commands from the target project:
 

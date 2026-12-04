@@ -120,7 +120,18 @@ the shared skill, follow [Upgrade](INSTALLATION.md#upgrade).
 Invoke the skill explicitly with `$duet`, or ask Codex to use Duet in natural
 language.
 
-Default review recipe:
+### Review only
+
+```text
+$duet Review the staged changes with two Codex reviewers. Report findings only.
+```
+
+Both peers review the same target in the Codex read-only sandbox. Duet writes
+its own run files and finding report. See [Review only](USAGE.md#review-only).
+
+### Review and fix
+
+Plain `$duet` starts the default Claude + Codex recipe.
 
 ```text
 $duet
@@ -142,20 +153,18 @@ with JSON output, requests `--permission-mode plan` for a `plan` run and
 `default` otherwise, and counts its tool denials. Explicit flags override recipe
 values.
 
-Codex-only review:
+To review and fix with Codex in both roles, ask for the Codex-only recipe.
 
 ```text
-Use Codex-only Duet review with --recipe codex-review.
+$duet Review and fix with Codex only. Use --recipe codex-review.
 ```
 
 The Codex-only recipe starts with `codex:reviewer`, then hands its findings to
 `codex:coder` in a strict worktree, using up to six turns. It enables recap and
 finding reports, continues after
 one non-final automatic-turn timeout, reviews the latest committed `HEAD`, and
-then asks for focused fixes supported by the findings. It has no separate
-Claude or upstream reviewer process. The plain `$duet` request keeps using the
-Claude-plus-Codex `review` recipe. A request that says “I don't have Claude,”
-“two Codex models,” or “Codex only” selects `codex-review`.
+then asks for focused fixes supported by the findings. The coder can edit the
+worktree. Inspect the changes before merging.
 
 The `codex-review` recipe may not yet be present in the current PyPI release.
 Run `duet --help` first. If `codex-review` is absent, stop and report the
@@ -200,10 +209,8 @@ models. An agent `reasoning_effort` overrides run-level `reasoning`; the
 run-level value applies when that field is omitted. Resume normalization keeps
 models with their declared agents.
 
-The review recipes pair a reviewer with a coder. The coder can edit its
-worktree. For opinions only, request reviewer roles and no file edits. Use
-`--sandbox read-only` for Codex or `--permission-mode plan` for Claude. Keep
-the user's requested task, roles, and edit scope.
+For findings only, request reviewer roles and specify the edit scope. Use
+`--sandbox read-only` for Codex or `--permission-mode plan` for Claude.
 
 Run `codex debug models` to list the catalog as JSON without opening a session.
 Each `models[]` entry has `slug`, `visibility`, and `supported_reasoning_levels`.
@@ -213,11 +220,11 @@ the speaking order of a config run, see
 [Config-file runs](../plugins/duet/skills/duet/SKILL.md#config-file-runs-per-agent-model-and-effort).
 
 ```text
-Use Codex-only Duet review with --lead-model gpt-6.2-astra and --partner-model gpt-6.2-sol.
+Use Duet to review and fix with --recipe codex-review, --lead-model gpt-6.2-astra and --partner-model gpt-6.2-sol.
 ```
 
 ```text
-Use Codex-only Duet review with --lead-model gpt-6-astra and --partner-model gpt-5.6-sol.
+Use Duet to review and fix with --recipe codex-review, --lead-model gpt-6-astra and --partner-model gpt-5.6-sol.
 ```
 
 ```text

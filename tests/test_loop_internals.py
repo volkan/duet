@@ -53,6 +53,107 @@ class TestLoopInternals(unittest.TestCase):
         seed = duet.run_task_from_cmd("pwd -P", self.root, 10, self.root)
         self.assertEqual(seed.strip(), str(self.root))
 
+    def test_both_fresh_agents_receive_the_effective_seed_once(self) -> None:
+        seed = "Review claim alpha.\n\n```\nAlpha evidence\n```\n"
+        seed_file = self.root / "task.md"
+        seed_file.write_text(seed, encoding="utf-8")
+        first_reply = "Review claim beta instead.\n\n```\nPeer evidence\n```"
+        later_replies = ["Second reply.", "Third reply.", "Fourth reply."]
+        cases = (
+            (0, "Original task", ["--task", f"@{seed_file}"]),
+            (1, "Original task", ["--task", seed]),
+            (0, "Original task", ["--kickoff", seed, "--task", "Ignored task."]),
+            (1, "Original kickoff command output",
+             ["--task-from-cmd", f"printf %s {shlex.quote(seed)}"]),
+        )
+        parser = duet._build_arg_parser()
+        for start, section, seed_args in cases:
+            with self.subTest(start=start, source=seed_args[0]):
+                args = parser.parse_args([
+                    "--cwd", str(self.root), "--runs-dir", str(self.root / "runs"),
+                    "--lead", "claude:reviewer", "--sandbox", "read-only",
+                    "--turns", "4", *seed_args,
+                ])
+                cfg = duet._build_cfg_from_cli(args, parser, {})
+                cfg.start_speaker_idx = start
+                with mock.patch.object(duet, "call_agent",
+                                       side_effect=[first_reply, *later_replies]) as call:
+                    state = duet.run_duet(cfg)
+
+                messages = [invocation.args[1] for invocation in call.call_args_list]
+                self.assertEqual(state["turns_used"], 4)
+                self.assertIs(call.call_args_list[0].args[0], cfg.agents[start])
+                self.assertIs(call.call_args_list[1].args[0], cfg.agents[1 - start])
+                self.assertEqual(messages[0], seed)
+                self.assertIn(f"{section}\n\n````text\n{seed}\n````", messages[1])
+                self.assertIn(f"Latest peer handoff\n\n````text\n{first_reply}\n````",
+                              messages[1])
+                self.assertNotIn("Ignored task.", messages[1])
+                self.assertNotIn("printf %s", messages[1])
+                self.assertEqual(messages[2:], later_replies[:2])
+
+    def test_forced_handoff_to_a_fresh_agent_keeps_human_feedback_separate(self) -> None:
+        cfg = self._config(task="Review claim alpha.", max_turns=1)
+        first_reply = "Review claim beta instead."
+        feedback = "Verify the evidence before responding."
+        with mock.patch.object(duet.sys.stdin, "isatty", return_value=True), \
+                mock.patch("builtins.input", side_effect=[feedback, ""]), \
+                mock.patch.object(duet, "call_agent",
+                                  side_effect=[first_reply, "Done."]) as call:
+            state = duet.run_duet(cfg)
+
+        message = call.call_args.args[1]
+        self.assertTrue(state["history"][-1]["forced"])
+        self.assertIn("Original task\n\n```text\nReview claim alpha.\n```", message)
+        self.assertIn(f"Latest peer handoff\n\n```text\n{first_reply}\n```", message)
+        self.assertTrue(message.endswith(f"```\n\n---\n#### human force-feedback\n{feedback}\n"))
+
+    def test_timeout_handoff_to_a_fresh_agent_preserves_the_original_seed(self) -> None:
+        cfg = self._config(task="Review claim alpha.", on_turn_timeout="continue", max_turns=3)
+        timeout = duet.AgentRunError(duet.FINISHED_TIMEOUT, "Fixture timed out.")
+        with mock.patch.object(duet, "call_agent",
+                               side_effect=[timeout, "Second reply.", "Done."]) as call:
+            state = duet.run_duet(cfg)
+
+        handoff = call.call_args_list[1].args[1]
+        retry = call.call_args_list[2].args[1]
+        self.assertEqual(state["finished_reason"], duet.FINISHED_MAX_TURNS)
+        original = "Original task\n\n```text\nReview claim alpha.\n```"
+        self.assertIn(original, handoff)
+        self.assertIn(original, retry)
+        self.assertIn("Latest peer handoff\n\n```text\n[duet] TIMEOUT", handoff)
+        self.assertIn("Latest peer handoff\n\n```text\nSecond reply.\n```", retry)
+
+    def test_run_with_an_extracted_seed_keeps_existing_resume_messages(self) -> None:
+        cfg = self._config(task="Ignored task.", max_turns=3)
+        cfg.agents[0].session_id = "lead-session"
+        replies = ["Extracted plan.", "First reply.", "Second reply.", "Third reply."]
+        with mock.patch.object(duet, "call_agent", side_effect=replies) as call:
+            state = duet.run_duet(cfg)
+
+        self.assertEqual(state["turns_used"], 3)
+        self.assertEqual([invocation.args[1] for invocation in call.call_args_list],
+                         [duet.EXTRACT_LATEST_PROMPT, *replies[:3]])
+
+    def test_continuation_does_not_repeat_its_kickoff_when_both_slots_are_fresh(self) -> None:
+        cfg = self._config(max_turns=1)
+        timeout = duet.AgentRunError(duet.FINISHED_TIMEOUT, "Fixture timed out.")
+        with mock.patch.object(duet, "call_agent", side_effect=timeout):
+            previous = duet.run_duet(cfg)
+
+        run = str(pathlib.Path(previous["transcript_path"]).parent)
+        parser = duet._build_arg_parser()
+        args = parser.parse_args(["--continue", run, "--turns", "2"])
+        continued = duet.build_continue_config(run, args, parser, {})
+        self.assertEqual([agent.session_id for agent in continued.agents], [None, None])
+        with mock.patch.object(duet, "call_agent",
+                               side_effect=["Continued reply.", "Done."]) as call:
+            state = duet.run_duet(continued)
+
+        self.assertEqual(state["turns_used"], 2)
+        self.assertEqual([invocation.args[1] for invocation in call.call_args_list],
+                         [continued.kickoff, "Continued reply."])
+
     def test_subprocess_replaces_undecodable_bytes_in_both_streams(self) -> None:
         cmd = [
             sys.executable, "-c",
