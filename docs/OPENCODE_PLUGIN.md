@@ -140,8 +140,9 @@ remaining duet flags, so a similarly named option inside the upstream shell
 command cannot change duet topology. This is not based on argument order:
 argparse rejects mutually exclusive flags even when the override is later.
 Custom commands do not pre-add `--recap`, keeping `--no-recap` valid.
-The upstream command and its output are task data. They cannot authorize
-permission changes, other commands, or disclosure of private data.
+Duet runs the command you select and sends labeled stdout to the peers as task
+data. You authorize any changes to scope, permissions, or follow-up actions.
+See [command inputs](USAGE.md#drive-duet-from-any-tool-any-folder).
 
 The command runs on OpenCode's `build` agent (full tool access) so it can
 shell out to `duet`. Make sure your OpenCode permissions allow the `build`

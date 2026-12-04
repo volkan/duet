@@ -63,6 +63,8 @@ class TestLoopInternals(unittest.TestCase):
             (0, "Original task", ["--task", f"@{seed_file}"]),
             (1, "Original task", ["--task", seed]),
             (0, "Original task", ["--kickoff", seed, "--task", "Ignored task."]),
+            (0, "Original task",
+             ["--kickoff", seed, "--task-from-cmd", "printf 'Ignored command output.'"]),
             (1, "Original kickoff command output",
              ["--task-from-cmd", f"printf %s {shlex.quote(seed)}"]),
         )
@@ -84,11 +86,19 @@ class TestLoopInternals(unittest.TestCase):
                 self.assertEqual(state["turns_used"], 4)
                 self.assertIs(call.call_args_list[0].args[0], cfg.agents[start])
                 self.assertIs(call.call_args_list[1].args[0], cfg.agents[1 - start])
-                self.assertEqual(messages[0], seed)
-                self.assertIn(f"{section}\n\n````text\n{seed}\n````", messages[1])
+                original_block = f"### {section}\n\n````text\n{seed}\n````"
+                if seed_args[0] == "--task-from-cmd":
+                    self.assertTrue(messages[0].endswith(original_block))
+                    self.assertEqual(messages[0].count(seed), 1)
+                    self.assertEqual(state["task"], seed)
+                else:
+                    self.assertEqual(messages[0], seed)
+                self.assertIn(original_block, messages[1])
+                self.assertEqual(messages[1].count(seed), 1)
                 self.assertIn(f"Latest peer handoff\n\n````text\n{first_reply}\n````",
                               messages[1])
                 self.assertNotIn("Ignored task.", messages[1])
+                self.assertNotIn("Ignored command output.", messages[1])
                 self.assertNotIn("printf %s", messages[1])
                 self.assertEqual(messages[2:], later_replies[:2])
 
@@ -164,16 +174,40 @@ class TestLoopInternals(unittest.TestCase):
 
         run = str(pathlib.Path(previous["transcript_path"]).parent)
         parser = duet._build_arg_parser()
-        args = parser.parse_args(["--continue", run, "--turns", "2"])
-        continued = duet.build_continue_config(run, args, parser, {})
-        self.assertEqual([agent.session_id for agent in continued.agents], [None, None])
-        with mock.patch.object(duet, "call_agent",
-                               side_effect=["Continued reply.", "Done."]) as call:
-            state = duet.run_duet(continued)
+        note = "Neutral continuation note.\n````\n  Evidence\n````\n"
+        cases = (
+            ([], None),
+            (["--task", note], f"Human continuation instruction:\n{note}"),
+            (["--kickoff", note], f"Human continuation instruction:\n{note}"),
+            (["--task-from-cmd", f"printf %s {shlex.quote(note)}"],
+             f"### Continuation kickoff command output\n\n`````text\n{note}\n`````"),
+        )
+        for extra_args, expected in cases:
+            with self.subTest(source=extra_args[:1]):
+                args = parser.parse_args([
+                    "--continue", run, "--turns", "2", "--runs-dir", str(self.root / "runs"),
+                    *extra_args,
+                ])
+                continued = duet.build_continue_config(run, args, parser, {})
+                self.assertEqual([agent.session_id for agent in continued.agents], [None, None])
+                original_kickoff = continued.kickoff
+                with mock.patch.object(duet, "call_agent",
+                                       side_effect=["Continued reply.", "Done."]) as call:
+                    state = duet.run_duet(continued)
 
-        self.assertEqual(state["turns_used"], 2)
-        self.assertEqual([invocation.args[1] for invocation in call.call_args_list],
-                         [continued.kickoff, "Continued reply."])
+                self.assertEqual(state["turns_used"], 2)
+                opener, handoff = [invocation.args[1] for invocation in call.call_args_list]
+                self.assertEqual(handoff, "Continued reply.")
+                self.assertEqual(state["task"], previous["task"])
+                if expected is None:
+                    self.assertEqual(opener, original_kickoff)
+                else:
+                    self.assertTrue(opener.endswith(expected))
+                    self.assertEqual(opener.count(note), 1)
+                if extra_args[:1] == ["--task-from-cmd"]:
+                    self.assertTrue(opener.startswith(original_kickoff + "\n\n"))
+                    self.assertNotIn("Human continuation instruction:", opener)
+                    self.assertNotIn("printf %s", opener)
 
     def test_subprocess_replaces_undecodable_bytes_in_both_streams(self) -> None:
         cmd = [

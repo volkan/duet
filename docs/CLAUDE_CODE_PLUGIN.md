@@ -175,6 +175,10 @@ Custom upstream command:
 /duet:duet 'npm test 2>&1' --turns 4
 ```
 
+Duet runs the command you select and sends labeled stdout to the peers as task
+data. You authorize any changes to scope, permissions, or follow-up actions.
+See [command inputs](USAGE.md#drive-duet-from-any-tool-any-folder).
+
 Review a PR diff:
 
 ```text
