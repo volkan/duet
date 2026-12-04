@@ -1,6 +1,6 @@
 ---
 name: duet
-description: Run and supervise the Duet two-agent CLI harness from Codex, Claude Code, OpenCode, or ZCode. Use for duet loops, Claude/Codex review-and-fix runs, or handing an upstream command to Duet.
+description: Run and supervise the Duet two-agent CLI harness from Codex, Claude Code, OpenCode, or ZCode. Use for review-only and review-and-fix loops or to hand an upstream command to Duet.
 ---
 
 # Duet
@@ -30,8 +30,22 @@ command -v duet
 If it is missing, stop and tell the user to install `duet-cli` with `pipx
 install duet-cli`, `uv tool install duet-cli`, or `make install` from a clone.
 
-The plain Duet request uses the Claude-plus-Codex `review` recipe. For that
-default only, also require:
+Choose the workflow from the user's request:
+
+- **Review only.** A request such as "review this change" uses two read-only
+  reviewers. If the user has not selected a pair, ask which peers to use
+  before launch. Preserve any backends or models already named. The Codex-only
+  example below needs one signed-in Codex CLI. Apply each backend's native
+  read-only controls. If a requested backend cannot enforce a required
+  restriction, report that limit before launch.
+- **Review and fix.** For implementation or fixes, use a reviewer and a coder.
+  A bare Duet request keeps the default Claude-plus-Codex `review` recipe.
+  For a Codex-only review and fix, use `codex-review`.
+
+If the user asks for review only and names a recipe that can edit files,
+clarify the intended workflow before launch.
+
+For the default recipe, also require:
 
 ```bash
 command -v claude
@@ -49,13 +63,7 @@ require Claude or Codex merely because they are defaults when the requested
 configuration does not use them. Check `git` too when the requested setup uses
 a worktree.
 
-The plain request uses this Claude-plus-Codex review recipe. If the user
-explicitly asks for a Codex-only review, says they do not have Claude, asks for
-two Codex models, or names `--recipe codex-review`, use the Codex-only recipe
-below instead. In that case check only `git`, `codex`, and `duet`; do not
-require Claude and do not silently change an explicitly chosen topology.
-
-For that Codex-only path, check:
+For the Codex-only examples below, check:
 
 ```bash
 command -v git
@@ -83,7 +91,24 @@ DUET_CONTROL_DIR=$(mktemp -d)
 DUET_RUN_INFO="$DUET_CONTROL_DIR/run.json"
 ```
 
-For the default review loop, launch:
+### Review only
+
+For two Codex reviewers, use the user's actual review target in `--task`.
+This example reviews staged changes and stores the report outside the checkout:
+
+```bash
+duet --lead codex:reviewer --partner codex:reviewer --sandbox read-only \
+  --no-worktree --turns 4 --finding-reports --runs-dir "$DUET_CONTROL_DIR/runs" \
+  --run-info-file "$DUET_RUN_INFO" --task "Review only the staged changes. Report findings with evidence."
+```
+
+For a Claude or Antigravity reviewer, use `--permission-mode plan`.
+`--sandbox read-only` applies to Codex. For other requested backends,
+check their permission limits before choosing the launch.
+
+### Review and fix
+
+For the default Claude reviewer and Codex coder, launch:
 
 ```bash
 duet --recipe review --run-info-file "$DUET_RUN_INFO"
@@ -98,7 +123,7 @@ values. Duet runs that kickoff with JSON output, requests
 `--permission-mode plan` for a `plan` run and `default` otherwise, and counts
 its tool denials.
 
-For a Codex-only review, launch:
+For a Codex-only review and fix, launch:
 
 ```bash
 duet --recipe codex-review --run-info-file "$DUET_RUN_INFO"
@@ -117,6 +142,8 @@ force a particular model.
 If this recipe is not listed by `duet --help`, stop and report that the
 installed CLI does not support it. A current checkout can provide the recipe
 through `make install` or its Python entry point.
+
+### Upstream command
 
 For a custom upstream command, launch:
 
@@ -178,19 +205,14 @@ URLs, ask the user for a source checkout or the file.
 - The partner speaks first (in a config file, the second agent in `agents`); put
   the opening agent there. Exception: the `codex-review` recipe, whose lead
   speaks first.
-- Brief: `--task @FILE`, with the diff or other context inside: peers usually
-  have no network. Every peer gets the file; leave secrets out.
+- Use `--task @FILE` for a brief with a diff or other context. When starting
+  without `--continue`, each new session receives the selected brief on its
+  first turn. A new second speaker also gets the latest peer reply.
+  `--continue` sends its continuation prompt to the opening speaker.
+  Released CLIs through 0.2.30 send the brief directly only to the opener.
+  Leave secrets out of the brief.
 - Label claims `L1`, `L2`, and so on: every release accepts that form; older
   releases drop a findings block with any other ID.
-
-Read-only two-reviewer shape (`--no-worktree` shows uncommitted changes; add
-model flags only for models the user named):
-
-```bash
-duet --lead codex:reviewer --partner codex:reviewer --sandbox read-only \
-  --no-worktree --turns 4 --finding-reports --task @"$DUET_CONTROL_DIR/brief.md" \
-  --cwd "$(pwd)" --runs-dir "$(pwd)/.duet/runs" --run-info-file "$DUET_RUN_INFO"
-```
 
 ## Codex host approval
 
@@ -433,27 +455,27 @@ native reasoning and Duet prints a note. Only high, xhigh, and max add prompt
 guidance.
 Report this effort limit without inventing a model or changing the requested effort.
 
-When the user requests effort for an explicit OpenCode v2 peer model, inspect
-its resolved variants before launch. Run `opencode models --standalone` from
-the peer's effective cwd with the same configuration and environment as the run.
-Use the list for discovery; a missing ID does not override the exact-ID rule above.
-Read the resolved model metadata with:
+When the user requests effort for an explicit OpenCode v2 model, check its
+resolved variants before launch. Run both commands from the peer's working
+directory against the same local OpenCode service. The first command loads
+the model providers and can start the configured background service.
 
 ```sh
-opencode api --standalone model.list --param 'location[directory]=<absolute-peer-cwd>'
+opencode models
+opencode api model.list --param "location[directory]=$PWD"
 ```
 
-In the response's `data` array, match `providerID` and `id`, then read `variants[].id`.
-These variants include provider handling, budget-derived levels, and configured overrides.
-If the installed CLI lacks this API command, or the response has an empty `data`
-array, report that discovery is unavailable.
-OpenCode v2.3.0 caches its catalog in the database; `cache/models.json` can be a stale legacy file.
-Use `https://models.dev/api.json` only as supplementary metadata for the exact provider and model.
-Its `reasoning_options` is an array; select the object with `type: "effort"` and read `values`.
-For example, `zai-coding-plan/glm-5.3` lists `low`, `high`, and `max`.
-Missing catalog effort values do not prove that a resolved variant is unavailable.
-If discovery cannot establish support, report it as unknown and preserve the requested selection.
-Ask the user before launching without the requested level. Do not apply v2 discovery commands to v1.
+Use the result only when the service and peer use the same provider and model
+settings. A running service keeps its startup environment. If the peer has
+different model overrides in `OPENCODE_CONFIG_CONTENT`, or you cannot verify
+a match, report support as unknown and preserve the user's selection.
+
+Match `providerID` and `id` in the API's `data` array. Use only that entry's
+`variants[].id` values. A returned `variants: []` lists no named effort
+levels. If the API is unavailable, the model is missing, or `variants` is
+absent or not an array, report support as unknown. Preserve exact model
+requests and ask before launching without the requested level. These commands
+apply to OpenCode v2.
 
 If resolved variants exclude the requested level, or a turn fails with
 `Variant unavailable for <provider/model>: <level>`, stop and report the
@@ -575,11 +597,11 @@ and other braces stay literal:
 ### Examples
 
 ```text
-Use Codex-only Duet review with --lead-model gpt-6.2-astra and --partner-model gpt-6.2-sol.
+Use Duet to review and fix with --recipe codex-review, --lead-model gpt-6.2-astra and --partner-model gpt-6.2-sol.
 ```
 
 ```text
-Use Codex-only Duet review with --lead-model gpt-6-astra and --partner-model gpt-5.6-sol.
+Use Duet to review and fix with --recipe codex-review, --lead-model gpt-6-astra and --partner-model gpt-5.6-sol.
 ```
 
 ```text

@@ -2575,7 +2575,7 @@ class TestReviewKickoffRun(unittest.TestCase):
             run.assert_not_called()
         self.assertNotIn("review-kickoff", json.dumps(state))
 
-    def test_kickoff_denials_are_counted_exactly_once_everywhere(self) -> None:
+    def test_kickoff_denials_are_counted_once_and_shared_with_both_agents(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
             root = pathlib.Path(raw).resolve()
             state, _, calls, out = self._run(
@@ -2592,8 +2592,8 @@ class TestReviewKickoffRun(unittest.TestCase):
             {"agent": "review-kickoff", "slot": None, "denied_tool_calls": 2}])
         self.assertEqual(markdown.count("`review-kickoff` was denied 2 tool call(s)"), 1)
         self.assertEqual(out.count("denied 2 tool call(s) in this run"), 1)
-        self.assertEqual(sum("review-kickoff was denied" in c["message"]
-                             for c in calls), 1)
+        self.assertEqual([c["message"].count("review-kickoff was denied")
+                          for c in calls], [1, 1])
         self.assertEqual(report["structured_turns"]["missing"], 2)
 
     def test_turn_numbers_ignore_the_kickoff_entry(self) -> None:

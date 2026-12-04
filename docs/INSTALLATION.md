@@ -19,12 +19,11 @@ Use Python 3.9+ and Git. Install and sign in to the CLIs for your chosen pair:
 | OpenCode, when used as a host or backend | [OpenCode setup](https://opencode.ai/v2/docs/) |
 | Antigravity CLI, when used as a backend | [Antigravity setup and sign-in](https://antigravity.google/docs/install?tab=cli) |
 
-For the default Claude + Codex review, start `claude` and `codex` once and
+For the default Claude + Codex recipe, start `claude` and `codex` once and
 complete their sign-in flows. A desktop app alone does not put its CLI on
-PATH. Only have Codex? Use the [Codex-only review](USAGE.md#codex-only-review)
-recipe, which needs no Claude installation. Custom pairs need their selected
-backend CLIs. For Antigravity, confirm `agy` is on PATH in the environment
-that starts Duet. See [Antigravity peers](USAGE.md#antigravity-peers).
+PATH. Custom pairs need their selected backend CLIs. For Antigravity, confirm
+`agy` is on PATH in the environment that starts Duet.
+See [Antigravity peers](USAGE.md#antigravity-peers).
 
 ## Install the CLI
 
@@ -48,11 +47,9 @@ For YAML configs use `'duet-cli[yaml]'` as the package specifier; JSON configs
 work without extras. The package is named `duet-cli`; the unrelated PyPI
 package `duet` is not this project.
 
-From a Git repository, start a review:
-
-```bash
-duet --recipe review
-```
+For findings only, follow [Review only](../README.md#review-only). To apply
+fixes in a separate worktree, follow [Review and fix](../README.md#review-and-fix).
+Both paths have options that require only Codex.
 
 See [USAGE.md](USAGE.md#installation) for one-shot `uvx` runs and the full CLI
 reference. One-shot runners do not install `duet` on the assistant's PATH.
@@ -98,7 +95,7 @@ Start a new agent session after installing:
 |---|---|
 | Claude Code | `/duet` |
 | Codex | `$duet` |
-| OpenCode | Ask: `Use the duet skill to review this repository.` |
+| OpenCode | Ask `Use Duet to review the staged changes with two Codex reviewers. Report findings only.` |
 | ZCode | `/skill duet` followed by the task or Duet arguments |
 
 These are skill hosts. A ZCode model peer uses the separate native

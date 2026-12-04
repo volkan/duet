@@ -91,9 +91,10 @@ and [custom command reference](https://opencode.ai/docs/commands/).
 
 ## Run It
 
-Use the shared skill natively with a request such as “Use the duet skill to
-review this change.” The optional `/duet` wrapper loads that skill and passes
-`$ARGUMENTS` through to it.
+For findings only, ask “Use Duet to review the staged changes with two Codex
+reviewers. Report findings only.” See [Review only](USAGE.md#review-only).
+The optional `/duet` wrapper loads the shared skill and passes `$ARGUMENTS`
+through to it.
 
 In the OpenCode TUI, invoke the command:
 
@@ -108,7 +109,7 @@ duet directly):
 duet --task-from-cmd 'npm test 2>&1' --turns 4
 ```
 
-Plain `/duet` runs the default review recipe:
+Plain `/duet` runs the default review and fix recipe.
 
 ```bash
 duet --recipe review
@@ -160,25 +161,27 @@ Only high, xhigh, and max add prompt guidance.
 Report this limit without choosing another model or changing the requested effort.
 
 For an explicit v2 peer model, inspect its resolved variants before launch.
-Run discovery from the peer's effective cwd with the run's configuration and environment:
+Run both commands from the peer's effective cwd.
+Use the same matching local service for both commands. `opencode models` can
+start its configured background service:
 
 ```sh
-opencode models --standalone
-opencode api --standalone model.list --param 'location[directory]=<absolute-peer-cwd>'
+opencode models
+opencode api model.list --param "location[directory]=$PWD"
 ```
 
+The request location must be the peer's cwd. The service's provider and model
+configuration and model-affecting startup environment must match the peer's.
+This includes `OPENCODE_CONFIG_CONTENT` and other environment settings. A running
+service does not inherit later CLI environment overrides. If you cannot verify
+the settings match, report support as unknown and preserve the requested effort.
 Use the model list for discovery. Forward an exact requested ID even when discovery omits it.
 In the API response's `data` array, match `providerID` and `id`, then read `variants[].id`.
-Resolved variants include provider handling, budget-derived levels, and configured overrides.
-If the installed CLI lacks this API command or the response has an empty `data` array,
-report that discovery is unavailable.
-OpenCode v2.3.0 [caches its catalog in the database](https://github.com/anomalyco/opencode/blob/v2.3.0/packages/core/src/models-dev.ts#L531-L575).
-Thus, `cache/models.json` can be a stale legacy file.
-The [models.dev API](https://models.dev/api.json) supplies supplementary metadata for the exact provider and model.
-Its `reasoning_options` array can contain an object with `type: "effort"` and a `values` list.
-For example, `zai-coding-plan/glm-5.3` lists `low`, `high`, and `max`.
-Missing catalog values do not prove that resolved variants are unavailable.
-Report unknown support when discovery is inconclusive. Preserve the requested selection.
+Use only the resolved `variants[].id` values to determine supported effort levels.
+If no matching service is available, the API command is unavailable, `data` is empty,
+the model is absent, or `variants` is missing or not an array, report that support is unknown.
+A returned `variants: []` means no named effort values are supported.
+Preserve the requested selection.
 Ask the user before launching without the requested level. These discovery commands are for v2 only.
 
 If resolved variants exclude the level, or a turn fails with `Variant unavailable`, report the resolved variant IDs.

@@ -139,7 +139,11 @@ an installed plugin; run both update steps above. See the official
 The native plugin uses `/duet:duet`. If you installed the standalone shared
 skill instead, use `/duet` in these examples.
 
-Default review recipe:
+For findings only, name the review target and request two reviewers. For
+example, ask `/duet:duet Review the staged changes with two Codex reviewers. Report findings only.`
+See [Review only](USAGE.md#review-only) for the read-only CLI options.
+
+Plain `/duet:duet` starts the default review and fix recipe.
 
 ```text
 /duet:duet

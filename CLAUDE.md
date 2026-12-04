@@ -133,6 +133,11 @@ The full how-to and the per-change matrix live in `docs/USAGE.md`
 
 `run_duet()` is the loop. `_prepare_run` owns allocation, initial phase state, atomic run-info publication, the ZCode launch check, worktree setup, and deferred kickoff before handing control to it. `_execute_turn`, `_derive_seed_or_failure`, `_dry_run_recap_state`, and `ask_force` own later phases; every payload still comes from `_build_run_state`. `build_run_status` builds the secret-minimized status schema and both human/JSON renderers consume it. `main()` delegates validation/config construction to named helpers. Keep this decomposition: the complexity gate fails when branch-heavy setup/status logic is inlined into `run_duet` or `main`.
 
+`run_duet` and `ask_force` use `_handoff_message` for automatic and human-requested turns.
+The opener receives the selected seed. A later speaker gets the original brief with the latest
+handoff on its first fresh turn. `seen_first_turn` covers resumed sessions and successful turns.
+`_original_brief` excludes continuation prompts and messages extracted from a previous session.
+
 ### No native subagent delegation
 
 All adapter calls enforce the controls documented in `docs/SUBAGENTS.md`.
@@ -188,8 +193,9 @@ recipe's default seed. `_recipe_start_speaker` starts the default Codex review
 with its lead reviewer, then hands findings to the resumed coder. Combining
 `--resume-codex` with an explicit seed, or resuming a Claude lead, preserves
 the historical partner-first handoff. Model choices remain optional and are
-passed through per slot. The Codex plugin selects this recipe
-for an explicit Codex-only request; plain `$duet` retains `review`.
+passed through per slot. The Codex plugin uses two read-only reviewers for a
+Codex-only review without edits. For a Codex-only review and fix, it selects
+`codex-review`. A bare `$duet` retains the `review` recipe.
 
 CLI `--dry-run` always enables preview on the YAML/JSON config path, including
 when the file says `dry_run: false`. It must never execute a configured kickoff,
