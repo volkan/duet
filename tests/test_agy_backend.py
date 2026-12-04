@@ -227,8 +227,18 @@ class AgyBackendTests(unittest.TestCase):
         self.assertEqual(receipt.read_bytes(), original)
 
     def test_first_run_creates_receipt_with_group_writable_umask(self):
+        self._assert_first_run_receipt(self.cwd / "runs")
+
+    def test_first_run_with_alternate_home_directory_case(self):
+        alternate = self.home / ".DUET"
+        self._assert_first_run_receipt(alternate / "runs")
+
+        expected_mode = 0o700 if alternate.samefile(self.receipts.parent) else 0o775
+        self.assertEqual(alternate.stat().st_mode & 0o777, expected_mode)
+
+    def _assert_first_run_receipt(self, runs_dir):
         self.cfg.task = "Review the checkout"
-        self.cfg.runs_dir = self.cwd / "runs"
+        self.cfg.runs_dir = runs_dir
         self.cfg.max_turns = 1
         self.cfg.metrics_enabled = False
         self.assertFalse(self.receipts.parent.exists())
