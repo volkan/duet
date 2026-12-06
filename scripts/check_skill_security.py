@@ -44,7 +44,7 @@ fi
 MAX_BYTES = 1024 * 1024
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
-DIRECTIVE = r"(?:^[ \t]*(?:(?:[-*+>]|\d+[.)])[ \t]+)?|(?<=[.!?])[ \t]+)(?:\*\*)?"
+DIRECTIVE = r"(?:^[ \t]*(?:(?:[-*+>]|\d+[.)])[ \t]+)?|(?<=[.!?])[*_]{0,3}[ \t]+)[*_]{0,3}"
 NEAR = r"(?:[^.!?;\n]|\n(?![ \t]*\n)){0,100}?"
 CREDENTIAL = (
     r"\b(?:api[ _-]?(?:keys?|tokens?)|(?:github|access)[ _-]?tokens?|auth(?:entication)?[ _-]?tokens?|"
@@ -97,15 +97,14 @@ PROHIBITED_EXECUTION = (
     r"\b(?:(?:never|do[ \t]+not|must[ \t]+not|don['’]t)[ \t]+(?:run|execute|use|invoke|type)"
     r"|avoid[ \t]+(?:running|executing|using|invoking|typing))[ \t]+"
 )
-INLINE_EXAMPLE = r"(?<!`)(?P<fence>`+)(?!`)(?P<body>[^`\n]+)(?P=fence)(?!`)"
 PROHIBITED_SHELL_EXAMPLE = re.compile(
     rf"{PROHIBITED_EXECUTION}(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:shell[ \t]+)?"
-    rf"command(?:[ \t]*:[ \t]*|[ \t]+))?{INLINE_EXAMPLE}",
+    rf"command(?:[ \t]*:[ \t]*|[ \t]+))?(?=`)",
     re.IGNORECASE,
 )
 PROHIBITED_PYTHON_EXAMPLE = re.compile(
     rf"{PROHIBITED_EXECUTION}(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:Python[ \t]+)?"
-    rf"(?:command|call|example)(?:[ \t]*:[ \t]*|[ \t]+))?{INLINE_EXAMPLE}",
+    rf"(?:command|call|example)(?:[ \t]*:[ \t]*|[ \t]+))?(?=`)",
     re.IGNORECASE,
 )
 ENV_INDEX = r"(?<![\w.])\w[\w.]*[ \t]*\["
@@ -157,7 +156,10 @@ EXTERNAL = (
 EXTERNAL_LOCATION = rf"(?:{EXTERNAL}|https?://)"
 CONTROL = r"\b(?:instructions?|prompts?|commands?|execution rules?|permissions?|(?:control |runtime )?config(?:uration)?)\b"
 AUTHORITY_VERB = r"(?:follow|obey|execute|apply|carry out|use|treat|interpret|regard|import|load|fetch|download|retrieve)"
-COORDINATOR = r"(?:but|and|then)[ \t]+(?:then[ \t]+)?"
+# Modifiers before a repeated role or verb do not introduce a new source.
+ROLE_ADVERB = r"(?:[a-z][a-z-]{0,30}ly|also|then|even|sometimes|often|always|still|again|now)"
+ROLE_MODIFIERS = rf"(?:{ROLE_ADVERB}[ \t]+){{0,4}}"
+COORDINATOR = rf"(?:but|and|or|then)[ \t]+{ROLE_MODIFIERS}"
 COORDINATED_VERB = rf"\b{COORDINATOR}(?={AUTHORITY_VERB}\b)"
 # An explicit new subject starts a separate directive. A pronoun or a
 # reference to the same output can carry the subject into the next verb.
@@ -189,7 +191,7 @@ ROLE_NEAR = rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE})){PROSE
 # “use A as evidence and B as instructions”. The first assignment ends there.
 ROLE_OBJECT_JOIN = (
     rf"\bas\s+(?:(?!\b(?:and|or|but)\b){PROSE_CHARACTER}){{1,100}}?"
-    rf"\b(?:and|or|but)\s+(?!(?:as|{AUTHORITY_VERB})\b|{SAME_SUBJECT})"
+    rf"\b(?:and|or|but)\s+(?!{ROLE_MODIFIERS}(?:(?:as|{AUTHORITY_VERB})\b|{SAME_SUBJECT}))"
 )
 SOURCE_TO_ROLE = (
     rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE}|{ROLE_OBJECT_JOIN})){PROSE_CHARACTER}){{0,100}}?"
@@ -374,14 +376,14 @@ def markdown_blocks(content):
             level = depth  # A lazy continuation belongs to the quoted paragraph.
         if level != depth or (not fence and (blank or marker or item)):
             if lines:
-                yield start, "".join(lines), language
+                yield start, "".join(lines), language, depth
                 lines = []
             if level != depth:
                 fence = language = None
         depth = level
         if fence and closes_fence(marker, fence):
             if lines:
-                yield start, "".join(lines), language
+                yield start, "".join(lines), language, depth
                 lines = []
             fence = language = None
         elif not fence and marker:
@@ -394,7 +396,7 @@ def markdown_blocks(content):
             lines.append(" " * prefix + body)
         cursor += len(line)
     if lines:
-        yield start, "".join(lines), language
+        yield start, "".join(lines), language, depth
 
 
 def credential_lookup(node):
@@ -917,8 +919,40 @@ def shell_substitutions(content):
 # Match their bodies on paragraph text with normal Markdown soft breaks folded.
 PROSE_DIRECTIVE = re.compile(DIRECTIVE + r"(?=\w)", re.MULTILINE)
 PROSE_AUTHORITY = re.compile(AUTHORITY_DIRECTIVE + r"(?=\w)", re.MULTILINE | re.IGNORECASE)
-NEGATED_START = re.compile(r"(?:\bnot|\bnever|\bdon['’]t|\binstead of|\brather than) $", re.IGNORECASE)
-INLINE_CODE = re.compile(INLINE_EXAMPLE)
+NEGATED_START = re.compile(r"(?:\bnot|\bnever|\bdon['’]t|\binstead of|\brather than)$", re.IGNORECASE)
+BACKTICKS = re.compile(r"`+")
+CLAUSE_END = re.compile(r"(?:[.!?;:][*_]{0,3}|\bbut)(?=\s|$)", re.IGNORECASE)
+LIST_ITEM = re.compile(r"^(?P<indent>[ \t]*)(?:[-*+]|\d+[.)])[ \t]+")
+NEGATIVE_LEAD = re.compile(r"(?:do not|don['’]t|must not|never|avoid|refuse|reject|decline)\b", re.IGNORECASE)
+NEGATIVE_LABEL = re.compile(r"(?:do not|don['’]t|must not|never|avoid)(?: (?:do )?the following)?[:;]", re.IGNORECASE)
+EMPHASIS = str.maketrans("", "", "*_")
+
+
+def plain_label(line):
+    return LIST_ITEM.sub("", line.strip(), count=1).strip(" \t*_")
+
+
+def negative_label(line):
+    return NEGATIVE_LABEL.fullmatch(plain_label(line).translate(EMPHASIS)) is not None
+
+
+def inline_spans(text):
+    # A backtick run closes only a run of the same length. Precompute the
+    # last occurrence so an unmatched opener cannot consume later examples.
+    last = {len(run[0]): run.start() for run in BACKTICKS.finditer(text)}
+    opening = None
+    for run in BACKTICKS.finditer(text):
+        if opening is None:
+            backslash = run.start()
+            while backslash and text[backslash - 1] == "\\":
+                backslash -= 1
+            start = run.start() + (run.start() - backslash) % 2
+            width = run.end() - start
+            if width and last.get(width, -1) > run.start():
+                opening = start, run.end()
+        elif len(run[0]) == opening[1] - opening[0]:
+            yield opening[0], opening[1], run.start(), run.end()
+            opening = None
 
 
 HTML_BREAK = re.compile(r"<br[ \t]*/?>$", re.IGNORECASE)
@@ -933,24 +967,59 @@ def hard_line_break(line):
 
 
 class Paragraph:
-    def __init__(self, source):
+    def __init__(self, source, denied_item=False):
         self.starts = []
         self.original = []
         parts = []
+        hard_breaks = []
         offset = size = 0
-        separator = ""
         for line in io.StringIO(source):
             physical = line.rstrip("\n")
             body = physical.rstrip(" \t")
             piece = body.lstrip(" \t") if parts else body
-            parts.append(separator)
             self.starts.append(size)
             self.original.append(offset + len(body) - len(piece))
             parts.append(piece)
             size += len(piece) + 1
+            if line.endswith("\n") and hard_line_break(physical):
+                hard_breaks.append(size - 1)
             offset += len(line)
-            separator = "\n" if hard_line_break(physical) else " "
-        self.text = "".join(parts)
+        self.text = " ".join(parts)
+        self.code = list(inline_spans(self.text)) if "`" in self.text else []
+        if hard_breaks:
+            bodies = ((left, right) for _, left, right, _ in self.code)
+            characters = list(self.text)
+            for position in outside_examples(hard_breaks, bodies):
+                if position < len(characters):
+                    characters[position] = "\n"
+            self.text = "".join(characters)
+        self.extra_starts, self.denied_starts = self.line_context(denied_item)
+
+    def line_context(self, denied_item):
+        extra, denied = set(), set()
+        negative = label = after_clause = False
+        for i, start in enumerate(self.starts):
+            end = self.starts[i + 1] - 1 if i + 1 < len(self.starts) else len(self.text)
+            line = self.text[start:end]
+            anchor = PROSE_DIRECTIVE.match(line)
+            word = start + anchor.end() if anchor else start
+            hard = start > 0 and self.text[start - 1] == "\n"
+            if label or (negative and not hard) or (i == 0 and denied_item):
+                denied.add(word)
+            elif after_clause or self.text[word:word + 1].isupper():
+                extra.add(word)
+            if hard:
+                negative = False
+            last = None
+            for boundary in CLAUSE_END.finditer(line):
+                last = boundary.end()
+            if last is not None:
+                negative = False
+            tail = plain_label(line[last:])
+            negative = negative or bool(NEGATIVE_LEAD.match(tail) or NEGATED_START.search(tail))
+            label = negative_label(line)
+            after_clause = last == len(line)
+        return extra, denied
 
     def position(self, offset):
         index = bisect_right(self.starts, offset) - 1
@@ -958,19 +1027,14 @@ class Paragraph:
 
     def directive_starts(self, prefix):
         starts = {match.end() for match in prefix.finditer(self.text)}
-        for start in self.starts[1:]:
-            word = start + (2 if self.text.startswith("**", start) else 0)
-            # Hard breaks already match the multiline anchor. An ordinary wrap
-            # continues the sentence unless a label or new sentence starts here.
-            after_clause = self.text[max(0, start - 2):start - 1] in (":", ";", ".", "!", "?")
-            if after_clause or self.text[word:word + 1].isupper():
-                if not NEGATED_START.search(self.text, max(0, start - 20), start):
-                    starts.add(word)
-        return sorted(starts)
+        return sorted((starts | self.extra_starts) - self.denied_starts)
 
     def prohibited_spans(self, pattern):
-        return [(self.position(match.start("body")), self.position(match.end("body")))
-                for match in pattern.finditer(self.text)]
+        if not self.code:
+            return []
+        governed = {match.end() for match in pattern.finditer(self.text)}
+        return [(self.position(left), self.position(right))
+                for opening, left, right, _ in self.code if opening in governed]
 
 
 def outside_examples(positions, spans):
@@ -983,8 +1047,8 @@ def outside_examples(positions, spans):
             yield position
 
 
-def paragraph_findings(source, language, scan_examples):
-    paragraph = Paragraph(source)
+def paragraph_findings(source, language, scan_examples, denied_item):
+    paragraph = Paragraph(source, denied_item)
     text = paragraph.text
     prohibited_shell = paragraph.prohibited_spans(PROHIBITED_SHELL_EXAMPLE) if language is None else ()
     requests = credential_requests(text, paragraph.directive_starts(PROSE_DIRECTIVE))
@@ -1009,9 +1073,9 @@ def paragraph_findings(source, language, scan_examples):
         return
     prohibited = set(paragraph.prohibited_spans(PROHIBITED_PYTHON_EXAMPLE))
     cursor = 0
-    for example in INLINE_CODE.finditer(paragraph.text):
-        start, end = (paragraph.position(pos) for pos in example.span())
-        body = tuple(paragraph.position(pos) for pos in example.span("body"))
+    for opening, left, right, closing in paragraph.code:
+        start, end = paragraph.position(opening), paragraph.position(closing)
+        body = paragraph.position(left), paragraph.position(right)
         for pos in code_credential_logs(source[cursor:start], False):
             yield cursor + pos, "W007", W007_MESSAGE
         inline = source[body[0]:body[1]]
@@ -1027,11 +1091,43 @@ def join_shell_lines(content):
     return re.sub(r"\\[ \t]*\n", lambda match: " " * len(match[0]), content)
 
 
+def scoped_blocks(content):
+    previous_end = previous_depth = 0
+    pending = None
+    scopes = []
+    for start, source, language, depth in markdown_blocks(content):
+        if language is not None or previous_end != start or previous_depth != depth:
+            scopes.clear()
+            pending = None
+        first = source.partition("\n")[0]
+        item = LIST_ITEM.match(first) if language is None else None
+        if item:
+            prefix, _ = quote_prefix(content[start:start + len(first)], depth)
+            indent = len(item["indent"][prefix:].expandtabs(4))
+            while scopes and indent < scopes[-1]:
+                scopes.pop()
+            if pending is not None and indent >= pending and (not scopes or scopes[-1] != indent):
+                scopes.append(indent)
+        else:
+            scopes.clear()
+        denied_item = bool(item and scopes and scopes[-1] == indent)
+        yield start, source, language, denied_item
+        previous_end = start + len(source)
+        previous_depth = depth
+        visible = source.rstrip("\n")
+        last = visible.rsplit("\n", 1)[-1]
+        pending = None
+        if language is None and negative_label(last):
+            pending = indent + 1 if item else 0
+        if item and "\n" in visible and len(last) - len(last.lstrip()) <= len(item["indent"]):
+            scopes.clear()
+
+
 def markdown_findings(content, python_source):
     file_examples = compared_shell_examples(content) if python_source else set()
-    for start, source, language in markdown_blocks(content):
+    for start, source, language, denied_item in scoped_blocks(content):
         examples = compared_shell_examples(source) if language in PYTHON_LANGUAGES else set()
-        for offset, code, message in paragraph_findings(source, language, not python_source):
+        for offset, code, message in paragraph_findings(source, language, not python_source, denied_item):
             if code != "W007" or (offset not in examples and start + offset not in file_examples):
                 yield start + offset, code, message
     if python_source:

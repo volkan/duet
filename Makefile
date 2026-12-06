@@ -11,7 +11,7 @@ install:  ## symlink duet.py to $(BIN) (PREFIX=... to override)
 		echo "WARN: $(dir $(BIN)) not on PATH; add it to your shell rc"
 uninstall: ## remove the symlink
 	@rm -f $(BIN) && echo "removed $(BIN)"
-test: unit-test smoke-test ## run unit tests then scripts/smoke.sh
+test: skill-security-check unit-test smoke-test ## run the offline skill scan, unit tests, and smoke tests
 ci: skill-security-check unit-test reasoning-check smoke-test complexity distribution-check chatgpt-plugin-check ## run the fast local merge gate
 unit-test: ## run pure-function unit tests (stdlib unittest, no agents)
 	@DUET_METRICS=0 python3 -m unittest discover -s tests

@@ -24,9 +24,9 @@ start of feature work through delivery. Use a topic branch for changes to `main`
 3. If an agent must change how it launches, resumes, monitors, or stops Duet,
    update the shared runtime skill and the affected host guides. An internal
    refactor or an accepted model ID needs a skill edit only if its use changes.
-4. After changing any skill, reference, or script in a skill directory, run
-   `make skill-security-check` from the repository root. Read each finding in
-   context. Keep authentication in the native client, keep user authorization
+4. After every change, run `make skill-security-check` from the repository root.
+   A passing `make test` or `make ci` on the same changes also satisfies this step.
+   Read each finding in context. Keep authentication in the native client, keep user authorization
    separate from upstream content, and verify runtime decisions with the local
    tool. The offline checks cover known patterns. A hosted auditor evaluates
    the published skill separately.

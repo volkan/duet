@@ -66,6 +66,12 @@ The installed CLI defines the stop conditions the skill reports. See
 Use the [status report](USAGE.md#--status-run_dir_or_id) to find run logs after a launch failure.
 Before launch, the skill checks installed CLI versions and relevant help output.
 See its [prerequisites](../plugins/duet/skills/duet/SKILL.md#prerequisites).
+
+When `--task-from-cmd` supplies a fresh run's brief, Duet labels stdout as task
+data. On continuation, Duet appends the labeled output to the next peer's
+kickoff. Set the task scope, permissions, and follow-up actions directly.
+See [command output and kickoff](USAGE.md#drive-duet-from-any-tool-any-folder).
+
 The skill also covers custom launches and the steps after a run: reading the
 finding report, continuing unresolved findings, and recording feedback. See its
 [custom launches](../plugins/duet/skills/duet/SKILL.md#custom-launches) and

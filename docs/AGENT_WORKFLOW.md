@@ -22,7 +22,9 @@ committing:
 git switch -c <type>/<short-topic>
 ```
 
-Use Conventional Commits. Before pushing, run the relevant local gates:
+Use Conventional Commits. Run the offline skill scan after every change. Both `make test` and
+`make ci` include it.
+Before pushing, run the relevant local gates:
 
 ```sh
 make ci
@@ -31,10 +33,9 @@ make package-check
 make plugin-check  # required when the Claude Code plugin surface changed
 ```
 
-After changing any repository skill or its companion files, run
-`make skill-security-check` to scan working files offline. `make ci` and the
-existing distribution metadata CI job also run this check. To scan the staged
-skill snapshot before each commit, opt in with `make install-skill-security-hook`.
+`make ci` and the distribution metadata job also run the offline skill scan.
+Run `make skill-security-check` to scan the working files by itself. To scan the
+staged skill snapshot before each commit, use `make install-skill-security-hook`.
 The installer does not replace an existing hook or a configured `core.hooksPath`.
 Native approval and published audits remain separate from this check.
 

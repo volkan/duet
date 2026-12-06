@@ -411,23 +411,16 @@ upstream command and does not pre-add `--recap`, keeping `--no-recap` valid.
 
 ## Real loop test
 
-`make test` is the fast regression suite — it runs the stdlib unit tests in
-`tests/test_duet.py` (pure-function coverage of the convergence detector,
-codex/copilot/opencode session-id parsers, recap header parser, file-path heuristic, reasoning
-maps, partner spec parser, markdown fence sizer, age formatter, and status
-heuristic) followed by `scripts/smoke.sh` dry-run cases that exercise the
-CLI surface and exit-code contract). Use `make unit-test` or
-`make smoke-test` to run just one half.
+`make test` runs the offline skill scan, the stdlib unit tests under `tests/`,
+and the `scripts/smoke.sh` cases that exercise the CLI and its exit codes.
+Use `make skill-security-check`, `make unit-test`, or `make smoke-test` to run
+one check.
 
-`make ci` runs the fast local merge gate — `make test` plus
-`make reasoning-check` (the reasoning-effort translation check),
-`make complexity` (a stdlib cyclomatic-complexity/length budget that guards
-this single file against sprawl), and `make distribution-check` (source
-package/plugin metadata validation, including the Claude and Codex plugin
-files). GitHub Actions also runs package artifact validation, an
-installed-wheel smoke test, and `claude plugin validate .` on every PR;
-`.github/BRANCH_PROTECTION.md` shows how to make all jobs required (admins
-keep a force-merge escape hatch).
+`make ci` runs the local merge gate. It adds checks for reasoning levels, code
+complexity, source and plugin metadata, and the ChatGPT plugin. GitHub Actions
+also validates package artifacts, the installed wheel, and the Claude Code
+plugin on every PR. See [branch protection](../.github/BRANCH_PROTECTION.md) for
+the required checks.
 
 To check the actual product loop with real agents, run:
 
@@ -535,7 +528,7 @@ change is risky:
 
 | change | run before commit/PR |
 |---|---|
-| any change at all | `make ci` (unit + reasoning + smoke + complexity + distribution) — the hard floor; it must be green |
+| any change at all | `make ci` must pass, including the offline skill scan |
 | a pure helper, flag, exit code, or YAML key | `make ci` (its unit/smoke case is mandatory in the same commit — see the sync table in `../CLAUDE.md`) |
 | backend adapter / `call_*` / session-resume / convergence / worktree / force-prompt — anything that affects the live loop | `make ci` **and** a real `make loop-test` for the affected backend(s); for a new or changed backend, run the loop-test with that backend (`--lead-backend`/`--partner-backend`); use an OpenCode model without credentials only when OpenCode currently offers it that way |
 | packaging / plugin / release tooling | `make ci` + `make package-check` (+ `make plugin-check`) |

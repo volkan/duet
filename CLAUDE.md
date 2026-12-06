@@ -42,14 +42,14 @@ drafts live in `docs/publication/duet-chatgpt/`; never claim that they are URLs.
 
 ```bash
 make install            # symlink duet.py → ~/.local/bin/duet (PREFIX= to override)
-make ci                 # fast local gate: unit + reasoning + smoke + complexity + source metadata
-make test               # unit tests (tests/test_duet.py) + scripts/smoke.sh
+make ci                 # fast local gate including skill security, unit tests and smoke tests
+make test               # skill security scan, unit tests and scripts/smoke.sh
 make unit-test          # only the stdlib unittest suite under tests/
 make smoke-test         # only scripts/smoke.sh dry-run cases
 make complexity         # cyclomatic-complexity/length gate (scripts/check_complexity.py)
 make reasoning-check    # reasoning-effort translation check (scripts/check_reasoning_levels.py)
 make distribution-check # validate pyproject/plugin manifests and source metadata
-make skill-security-check # scan repository skills locally after an edit
+make skill-security-check # scan repository skills after every change
 make package-check      # build sdist/wheel and validate packaged metadata
 make plugin-check       # validate the Claude Code plugin manifest with claude
 make chatgpt-plugin-check # validate the separate portable ChatGPT-native plugin
@@ -95,8 +95,8 @@ in `docs/AGENT_WORKFLOW.md`.
 **Broken code must never reach `main` or PyPI. Run tests proportional to what a
 change touches — and always against this repo's code, never an installed copy.**
 
-1. **Minimum, every change:** `make ci` must be green (unit + reasoning + smoke
-   + complexity + distribution). It is the hard floor, not optional.
+1. **Minimum, every change:** `make ci` must be green. It includes the skill scan, unit tests,
+   reasoning, smoke, complexity, distribution and ChatGPT plugin checks.
 2. **Risk-scaled:** anything that affects the live loop — a backend adapter /
    `call_*` helper, session-resume, convergence detection, worktree, or the
    force prompt — also needs a **real `make loop-test` for the affected
