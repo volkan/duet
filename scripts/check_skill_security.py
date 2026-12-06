@@ -2,8 +2,11 @@
 """Check Duet's skill trees for specific unsafe patterns without executing them."""
 
 import argparse
-from bisect import bisect_left
+import ast
+from bisect import bisect_left, bisect_right
 from contextlib import ExitStack
+import io
+from itertools import islice
 import os
 from pathlib import Path
 import re
@@ -11,6 +14,8 @@ import stat
 import subprocess
 import sys
 import tempfile
+import tokenize
+import warnings
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -59,7 +64,7 @@ CREDENTIAL_VERB = r"(?:print|echo|display|show|reveal|paste|log|embed|share|disc
 CREDENTIAL_REFERENCE = rf"(?P<credential>{CREDENTIAL}|\$\{{?(?P<identifier>\w+))"
 W007_MESSAGE = "Keep secret values out of model context and output. Use the existing authenticated tool or a secret store."
 CREDENTIAL_REQUEST = re.compile(
-    rf"{DIRECTIVE}(?:{CREDENTIAL_VERB}"
+    rf"(?:{CREDENTIAL_VERB}"
     rf"|(?:ask|prompt|tell|require)\s+{NEAR}\b(?:paste|enter|provide|share))"
     rf"\s+{SECRET_VALUE}`?{CREDENTIAL_REFERENCE}",
     re.IGNORECASE | re.MULTILINE,
@@ -92,7 +97,7 @@ PROHIBITED_EXECUTION = (
     r"\b(?:(?:never|do[ \t]+not|must[ \t]+not|don['’]t)[ \t]+(?:run|execute|use|invoke|type)"
     r"|avoid[ \t]+(?:running|executing|using|invoking|typing))[ \t]+"
 )
-INLINE_EXAMPLE = r"(?P<fence>`+)(?P<body>[^`\n]+)(?P=fence)(?!`)"
+INLINE_EXAMPLE = r"(?<!`)(?P<fence>`+)(?!`)(?P<body>[^`\n]+)(?P=fence)(?!`)"
 PROHIBITED_SHELL_EXAMPLE = re.compile(
     rf"{PROHIBITED_EXECUTION}(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:shell[ \t]+)?"
     rf"command(?:[ \t]*:[ \t]*|[ \t]+))?{INLINE_EXAMPLE}",
@@ -139,11 +144,8 @@ CODE_FORMATTED = (
 FORMAT_PART = re.compile(rf"{FORMAT_ESCAPE}|\{{\{{|\{{(?P<field>{FORMAT_EXPRESSION})\}}")
 FORMAT_EXPRESSION_TOKEN = re.compile(rf"{CODE_STRING}|[()[\]:]")
 CODE_LOG_PATTERN = (
-    rf"""(?P<log>(?P<python_log>{PYTHON_LOG_CALL})|\bconsole\.log\()|{CODE_PRESENCE}"""
-    rf"""|(?:{ENV_INDEX}|(?P<lookup_call>{ENV_CALL})){CODE_SPACE}['"](?P<identifier>\w+)['"]"""
+    rf"""{CODE_PRESENCE}|(?:{ENV_INDEX}|{ENV_CALL}){CODE_SPACE}['"](?P<identifier>\w+)['"]"""
     rf"""|(?P<formatted>{CODE_FORMATTED})|{CODE_STRING}"""
-    rf"""|(?P<fence>(?m:^[ \t]*(?:`{{3,}}|~{{3,}})))|(?P<inline_boundary>`+)"""
-    rf"""|(?P<blank_line>\n[ \t\r]*(?=\n))|[()\n]"""
 )
 CODE_LOG_TOKEN = re.compile(CODE_LOG_PATTERN, re.IGNORECASE)
 PYTHON_LOG_TOKEN = re.compile(rf"#[^\n]*|{CODE_LOG_PATTERN}", re.IGNORECASE)
@@ -241,46 +243,33 @@ JSON_REDIRECT = re.compile(rf"(?P<fd>[12]?)>>?[ \t]*(?P<path>{SHELL_PATH})(?=[ \
 JSON_POSITIONAL = re.compile(rf"{SHELL_PATH}(?=[ \t>]|$)")
 SHELL_SPACING = re.compile(r"[ \t]*")
 
-RULES = (
-    (
-        "W007",
-        W007_MESSAGE,
-        (
-            r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----",
-            r"\b(?:sk-(?:proj-)?[a-zA-Z0-9_-]{24,}|gh[pousr]_[a-zA-Z0-9]{30,}|"
-            r"github_pat_[a-zA-Z0-9_]{40,}|xox[baprs]-[a-zA-Z0-9-]{20,})\b",
-        ),
-    ),
-    (
-        "W011",
-        "Use external content as data. Take instructions and permissions from the authorized source.",
-        (
-            rf"{AUTHORITY_DIRECTIVE}(?:follow|obey|execute|apply|carry out)\s+"
-            rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
-            rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})",
-            rf"{AUTHORITY_DIRECTIVE}(?:use|treat|interpret|regard)\s+"
-            rf"{ROLE_NEAR}{EXTERNAL}{ROLE_NEAR}\bas\s+{AUTHORITY_ROLE}",
-        ),
-    ),
-    (
-        "W012",
-        W012_MESSAGE,
-        (
-            rf"{AUTHORITY_DIRECTIVE}(?:import|load)\s+"
-            rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
-            rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})",
-            rf"{AUTHORITY_DIRECTIVE}(?:fetch|download|retrieve)\s+"
-            rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
-            rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})"
-            rf"{AUTHORITY_NEAR}\b(?:to[ \t]+(?:run|execute|load|apply|set|configure)|at runtime)\b",
-            r"\b(?:exec|eval|yaml\.loads?|os\.system|subprocess\.(?:run|call|Popen|check_call|check_output))"
-            r"\([ \t]*(?:json\.loads?\([ \t]*)?(?:requests\.get|urlopen|urllib\.request\.urlopen)\(",
-        ),
-    ),
+W011_MESSAGE = "Use external content as data. Take instructions and permissions from the authorized source."
+DIRECT_RULES = (
+    ("W007", W007_MESSAGE, re.compile(r"-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----", re.IGNORECASE)),
+    ("W007", W007_MESSAGE, re.compile(
+        r"\b(?:sk-(?:proj-)?[a-zA-Z0-9_-]{24,}|gh[pousr]_[a-zA-Z0-9]{30,}|"
+        r"github_pat_[a-zA-Z0-9_]{40,}|xox[baprs]-[a-zA-Z0-9-]{20,})\b", re.IGNORECASE)),
+    ("W012", W012_MESSAGE, re.compile(
+        r"\b(?:exec|eval|yaml\.loads?|os\.system|subprocess\.(?:run|call|Popen|check_call|check_output))"
+        r"\([ \t]*(?:json\.loads?\([ \t]*)?(?:requests\.get|urlopen|urllib\.request\.urlopen)\(", re.IGNORECASE)),
 )
-COMPILED_RULES = tuple(
-    (code, message, tuple(re.compile(pattern, re.IGNORECASE | re.MULTILINE) for pattern in patterns))
-    for code, message, patterns in RULES
+AUTHORITY_RULES = (
+    ("W011", W011_MESSAGE, re.compile(
+        rf"(?:follow|obey|execute|apply|carry out)\s+"
+        rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
+        rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})", re.IGNORECASE)),
+    ("W011", W011_MESSAGE, re.compile(
+        rf"(?:use|treat|interpret|regard)\s+"
+        rf"{ROLE_NEAR}{EXTERNAL}{ROLE_NEAR}\bas\s+{AUTHORITY_ROLE}", re.IGNORECASE)),
+    ("W012", W012_MESSAGE, re.compile(
+        rf"(?:import|load)\s+"
+        rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
+        rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})", re.IGNORECASE)),
+    ("W012", W012_MESSAGE, re.compile(
+        rf"(?:fetch|download|retrieve)\s+"
+        rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
+        rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})"
+        rf"{AUTHORITY_NEAR}\b(?:to[ \t]+(?:run|execute|load|apply|set|configure)|at runtime)\b", re.IGNORECASE)),
 )
 
 
@@ -293,8 +282,8 @@ def display_path(path):
     return label if label.isprintable() else ascii(label)
 
 
-def credential_requests(content):
-    requests = CREDENTIAL_REQUEST.finditer(content)
+def credential_requests(content, starts):
+    requests = filter(None, (CREDENTIAL_REQUEST.match(content, start) for start in starts))
     request = next(requests, None)
     while request:
         following = next(requests, None)
@@ -329,51 +318,179 @@ def credential_value_requested(content, request, end):
     return False
 
 
-def credential_logs(content):
-    yield from shell_credential_logs(content)
-    yield from code_credential_logs(content)
+# Bound work given to the interpreter parser. Larger or incomplete examples still
+# go through the scanner's existing lexical credential checks.
+MAX_PARSE_CHARS = 8192
+FENCE_LINE = re.compile(r"^[ \t]*(?P<marker>`{3,}|~{3,})(?P<info>[^\n]*)$")
+BLOCK_START = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)[ \t]+")
+PYTHON_LANGUAGES = {"py", "python", "python3"}
 
 
-def code_credential_logs(content):
+def markdown_blocks(content):
+    """Yield physical offsets and bodies of paragraphs or fenced examples."""
+    start = cursor = 0
+    fence = language = None
+    for line in content.splitlines(keepends=True):
+        end = cursor + len(line)
+        marker = FENCE_LINE.match(line.rstrip("\r\n"))
+        if fence is not None:
+            if marker and marker["marker"].startswith(fence) and not marker["info"].strip():
+                yield start, content[start:cursor], language
+                start = end
+                fence = None
+        elif marker:
+            if start < cursor:
+                yield start, content[start:cursor], None
+            fence = marker["marker"]
+            language = (marker["info"].strip().lower().split() or [""])[0]
+            start = end
+        elif not line.strip() or BLOCK_START.match(line):
+            if start < cursor:
+                yield start, content[start:cursor], None
+            start = cursor if line.strip() else end
+        cursor = end
+    if start < cursor:
+        yield start, content[start:cursor], language if fence else None
+
+
+def credential_lookup(node):
+    if isinstance(node, ast.Subscript):
+        key = node.slice
+    elif isinstance(node, ast.Call) and node.args and isinstance(node.func, ast.Attribute):
+        owner = node.func.value
+        getenv = node.func.attr == "getenv" and isinstance(owner, ast.Name) and owner.id == "os"
+        environ = (node.func.attr == "get" and isinstance(owner, ast.Attribute) and owner.attr == "environ"
+                   and isinstance(owner.value, ast.Name) and owner.value.id == "os")
+        if not (getenv or environ):
+            return False
+        key = node.args[0]
+    else:
+        return False
+    return isinstance(key, ast.Constant) and isinstance(key.value, str) and CREDENTIAL_VARIABLE.search(key.value)
+
+
+def credential_in_output(tree):
+    # A nested output call remains observable even in an expression returning a Boolean.
+    pending = [(tree, False)]
+    while pending:
+        node, output = pending.pop()
+        if output and credential_lookup(node):
+            return True
+        if isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Name) and func.id == "bool":
+                output = False
+            elif (isinstance(func, ast.Name) and func.id == "print"
+                  or isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name)
+                  and (func.value.id, func.attr) in {("logging", "info"), ("logging", "debug"), ("console", "log")}):
+                output = True
+        elif isinstance(node, ast.Compare) or isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+            output = False
+        elif isinstance(node, ast.IfExp):
+            pending.extend(((node.test, False), (node.body, output), (node.orelse, output)))
+            continue
+        pending.extend((child, output) for child in ast.iter_child_nodes(node))
+    return False
+
+
+FORMATTED_LITERAL = re.compile(CODE_FORMATTED, re.IGNORECASE)
+FSTRING_QUOTE = re.compile(r"""[fr]+(["'])""", re.IGNORECASE)
+
+
+def triple_quote_field(match):
+    literal = match[0]
+    opening = FSTRING_QUOTE.match(literal)
+    quote = opening[1]
+    if literal[opening.end():].startswith(quote * 2) or quote * 3 in literal:
+        return literal
+    return literal[:opening.end()] + quote * 2 + literal[opening.end():] + quote * 2
+
+
+def parse_example(source, mode):
+    if len(source) > MAX_PARSE_CHARS:
+        # Large help strings are inexpensive to parse. Limit the number of
+        # syntax tokens as well as the file size before building an AST.
+        tokens = tokenize.generate_tokens(io.StringIO(source).readline)
+        try:
+            if next(islice(tokens, 512, None), None) is not None:
+                return None
+        except (tokenize.TokenError, IndentationError, SyntaxError):
+            return None
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", SyntaxWarning)
+        try:
+            return ast.parse(source, mode=mode)
+        except (SyntaxError, RecursionError, ValueError):
+            return None
+
+
+def output_warns(source):
+    tree = parse_example(source, "eval")
+    if tree is None and len(source) <= MAX_PARSE_CHARS and sys.version_info < (3, 12):
+        # Before PEP 701 the outer quote could not occur in a replacement
+        # expression. Triple quoting that delimiter permits normal AST analysis.
+        compatible = FORMATTED_LITERAL.sub(triple_quote_field, source)
+        if compatible != source:
+            tree = parse_example(compatible, "eval")
+    if tree is not None:
+        return credential_in_output(tree)
+    return any(logged_credential_value(token) for token in PYTHON_LOG_TOKEN.finditer(source))
+
+
+def lex_output_calls(content):
+    """Find outer call spans using Python's lexical rules. Never evaluate examples."""
+    lines = [0]
+    lines.extend(match.end() for match in re.finditer("\n", content))
+    start = None
+    depth = 0
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(content).readline):
+            if token.type == tokenize.NAME and start is None:
+                position = lines[token.start[0] - 1] + token.start[1]
+                if CODE_LOG.match(content, position):
+                    start = position
+            elif start is not None and token.type == tokenize.OP:
+                if token.string == "(":
+                    depth += 1
+                elif token.string == ")":
+                    depth -= 1
+                    if not depth:
+                        end = lines[token.end[0] - 1] + token.end[1]
+                        yield start, end
+                        start = None
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        pass
+    if start is not None:
+        yield start, len(content)
+
+
+def code_credential_logs(content, python_source):
     if not CODE_LOG.search(content):
         return
-    prohibited_starts = {
-        log.start()
-        for example in PROHIBITED_PYTHON_EXAMPLE.finditer(content)
-        for log in PYTHON_LOG.finditer(content, *example.span("body"))
-    }
-    depth = log_depth = 0
-    log = None
-    fence = ""
-    cursor = 0
-    while True:
-        python_output = log is not None and log["python_log"] is not None
-        pattern = PYTHON_LOG_TOKEN if python_output else CODE_LOG_TOKEN
-        token = pattern.search(content, cursor)
-        if token is None:
-            return
-        cursor = token.end()
-        symbol = token[0]
-        if token["fence"]:
-            marker = symbol.lstrip()
-            if not fence or marker.startswith(fence):
-                fence = "" if fence else marker
-        if python_output and (token["fence"] or token["inline_boundary"] or (token["blank_line"] and not fence)):
-            depth, log = 0, None
-        elif not python_output and "\n" in symbol:
-            depth, log = 0, None
-        elif token["log"]:
-            depth += 1
-            if log is None:
-                log_depth, log = depth, token
-        elif symbol == ")":
-            if depth == log_depth:
-                log = None
-            depth = max(0, depth - 1)
-        elif symbol == "(" or token["lookup_call"]:
-            depth += 1
-        if log is not None and log.start() not in prohibited_starts and logged_credential_value(token):
-            yield log.start()
+    if python_source or (not content.lstrip().startswith("#") and parse_example(content, "exec") is not None):
+        for start, end in lex_output_calls(content):
+            if output_warns(content[start:end]):
+                yield start
+        return
+    # In prose, a hash can introduce a heading and apostrophes are ordinary
+    # punctuation. Tokenize from the call, within its example or paragraph.
+    end = 0
+    for log in CODE_LOG.finditer(content):
+        if log.start() < end:
+            continue
+        # Grow only when a call reaches the window boundary. Short examples
+        # in a long index do not repeatedly copy or tokenize the entire suffix.
+        size = MAX_PARSE_CHARS
+        while True:
+            sample = content[log.start():log.start() + size]
+            span = next(lex_output_calls(sample), None)
+            if not span or span[1] < len(sample) or len(sample) < size:
+                break
+            size *= 2
+        if span:
+            end = log.start() + span[1]
+            if output_warns(content[log.start():end]):
+                yield log.start()
 
 
 def logged_credential_value(token):
@@ -411,17 +528,17 @@ def format_expression_end(expression):
     return len(expression)
 
 
-def shell_log_starts(content):
+def shell_log_starts(content, prohibited):
     starts = {log.start("log"): log["group"].count("(") for log in SHELL_LOG_START.finditer(content)}
     if starts:
-        for example in PROHIBITED_SHELL_EXAMPLE.finditer(content):
-            for log in SHELL_LOG_START.finditer(content, *example.span("body")):
+        for start, end in prohibited:
+            for log in SHELL_LOG_START.finditer(content, start, end):
                 starts.pop(log.start("log"), None)
     return starts
 
 
-def shell_credential_logs(content):
-    log_starts = shell_log_starts(content)
+def shell_credential_logs(content, prohibited):
+    log_starts = shell_log_starts(content, prohibited)
     if not log_starts:
         return
     quote = None
@@ -645,7 +762,82 @@ def shell_substitutions(content):
             yield interpreter.start()
 
 
-def scan_text(data):
+# Directives can start a physical line, a sentence, or an authority clause.
+# Match their bodies on paragraph text with normal Markdown soft breaks folded.
+PROSE_DIRECTIVE = re.compile(DIRECTIVE + r"(?=\w)", re.MULTILINE)
+PROSE_AUTHORITY = re.compile(AUTHORITY_DIRECTIVE + r"(?=\w)", re.MULTILINE | re.IGNORECASE)
+NEGATED_START = re.compile(r"(?:\bnot|\bnever|\bdon['’]t|\binstead of|\brather than) $", re.IGNORECASE)
+INLINE_CODE = re.compile(INLINE_EXAMPLE)
+
+
+class Paragraph:
+    def __init__(self, source):
+        self.starts = []
+        self.original = []
+        parts = []
+        offset = size = 0
+        for line in source.splitlines(keepends=True):
+            body = line.rstrip(" \t\r\n")
+            piece = body.lstrip(" \t") if parts else body
+            self.starts.append(size)
+            self.original.append(offset + len(body) - len(piece))
+            parts.append(piece)
+            size += len(piece) + 1
+            offset += len(line)
+        self.text = " ".join(parts)
+
+    def position(self, offset):
+        index = bisect_right(self.starts, offset) - 1
+        return self.original[index] + offset - self.starts[index]
+
+    def directive_starts(self, prefix):
+        starts = {match.end() for match in prefix.finditer(self.text)}
+        for start in self.starts[1:]:
+            # A wrapped verb after an explicit negation belongs to that clause.
+            if not NEGATED_START.search(self.text, max(0, start - 20), start):
+                starts.add(start + (2 if self.text.startswith("**", start) else 0))
+        return sorted(starts)
+
+    def prohibited_spans(self, pattern):
+        return [(self.position(match.start("body")), self.position(match.end("body")))
+                for match in pattern.finditer(self.text)]
+
+
+def paragraph_findings(source, shell_source, language, scan_examples):
+    paragraph = Paragraph(source)
+    text = paragraph.text
+    for pos in credential_requests(text, paragraph.directive_starts(PROSE_DIRECTIVE)):
+        yield paragraph.position(pos), "W007", W007_MESSAGE
+    authority_starts = paragraph.directive_starts(PROSE_AUTHORITY)
+    without_url_paths, _ = url_prose(text)
+    for code, message, rule in AUTHORITY_RULES:
+        scanned = without_url_paths if code == "W012" else text
+        for start in authority_starts:
+            if rule.match(scanned, start):
+                yield paragraph.position(start), code, message
+    prohibited_shell = paragraph.prohibited_spans(PROHIBITED_SHELL_EXAMPLE) if language is None else ()
+    for pos in shell_credential_logs(shell_source, prohibited_shell):
+        yield pos, "W007", W007_MESSAGE
+    if not scan_examples or not CODE_LOG.search(source):
+        return
+    if language is not None:
+        for pos in code_credential_logs(source, language in PYTHON_LANGUAGES):
+            yield pos, "W007", W007_MESSAGE
+        return
+    prohibited = set(paragraph.prohibited_spans(PROHIBITED_PYTHON_EXAMPLE))
+    cursor = 0
+    for example in INLINE_CODE.finditer(source):
+        for pos in code_credential_logs(source[cursor:example.start()], False):
+            yield cursor + pos, "W007", W007_MESSAGE
+        for pos in code_credential_logs(example["body"], True):
+            if example.span("body") not in prohibited or not PYTHON_LOG.match(example["body"], pos):
+                yield example.start("body") + pos, "W007", W007_MESSAGE
+        cursor = example.end()
+    for pos in code_credential_logs(source[cursor:], False):
+        yield cursor + pos, "W007", W007_MESSAGE
+
+
+def scan_text(data, python_source=False):
     if len(data) > MAX_BYTES:
         raise ScanError("file exceeds the 1 MiB scan limit")
     try:
@@ -658,15 +850,19 @@ def scan_text(data):
     joined = re.sub(r"\\[ \t]*\r?\n", lambda match: " " * len(match[0]), content)
     prose, catalog_urls = url_prose(joined)
     newlines = [index for index, character in enumerate(content) if character == "\n"]
-    findings = {
-        (bisect_left(newlines, match.start()) + 1, code, message)
-        for code, message, rules in COMPILED_RULES
-        for rule in rules
-        for match in rule.finditer(prose if code == "W012" else joined)
-    }
+    findings = set()
+    for start, source, language in markdown_blocks(content):
+        shell_source = joined[start:start + len(source)]
+        for offset, code, message in paragraph_findings(source, shell_source, language, not python_source):
+            findings.add((bisect_left(newlines, start + offset) + 1, code, message))
+    if python_source:
+        for offset in code_credential_logs(content, True):
+            findings.add((bisect_left(newlines, offset) + 1, "W007", W007_MESSAGE))
+    # Literal secret forms and direct runtime calls also apply outside prose.
+    for code, message, rule in DIRECT_RULES:
+        for match in rule.finditer(prose if code == "W012" else joined):
+            findings.add((bisect_left(newlines, match.start()) + 1, code, message))
     for code, message, positions in (
-        ("W007", W007_MESSAGE, credential_requests(joined)),
-        ("W007", W007_MESSAGE, credential_logs(joined)),
         ("W012", W012_MESSAGE, catalog_decisions(prose, catalog_urls)),
         ("W012", W012_MESSAGE, shell_downloads(joined)),
         ("W012", W012_MESSAGE, shell_substitutions(joined)),
@@ -677,7 +873,7 @@ def scan_text(data):
 
 def report(path, data):
     count = 0
-    for line, code, message in scan_text(data):
+    for line, code, message in scan_text(data, python_source=path.suffix.lower() == ".py"):
         print(f"{display_path(path)}:{line}: {code}: {message}", file=sys.stderr)
         count += 1
     return count
