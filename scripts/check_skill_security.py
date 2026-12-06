@@ -2,7 +2,6 @@
 """Check Duet's skill trees for specific unsafe patterns without executing them."""
 
 import argparse
-import ast
 from bisect import bisect_left
 from contextlib import ExitStack
 import os
@@ -89,33 +88,65 @@ SHELL_LOG_START = re.compile(
     r"(?P<log>echo|printf)(?=[ \t]|$)",
     re.IGNORECASE | re.MULTILINE,
 )
-PROHIBITED_SHELL_EXAMPLE = re.compile(
+PROHIBITED_EXECUTION = (
     r"\b(?:(?:never|do[ \t]+not|must[ \t]+not|don['’]t)[ \t]+(?:run|execute|use|invoke|type)"
     r"|avoid[ \t]+(?:running|executing|using|invoking|typing))[ \t]+"
-    r"(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:shell[ \t]+)?command(?:[ \t]*:[ \t]*|[ \t]+))?"
-    r"(?P<fence>`+)(?P<body>[^`\n]+)(?P=fence)(?!`)",
+)
+INLINE_EXAMPLE = r"(?P<fence>`+)(?P<body>[^`\n]+)(?P=fence)(?!`)"
+PROHIBITED_SHELL_EXAMPLE = re.compile(
+    rf"{PROHIBITED_EXECUTION}(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:shell[ \t]+)?"
+    rf"command(?:[ \t]*:[ \t]*|[ \t]+))?{INLINE_EXAMPLE}",
+    re.IGNORECASE,
+)
+PROHIBITED_PYTHON_EXAMPLE = re.compile(
+    rf"{PROHIBITED_EXECUTION}(?:(?:the[ \t]+)?(?:following[ \t]+)?(?:Python[ \t]+)?"
+    rf"(?:command|call|example)(?:[ \t]*:[ \t]*|[ \t]+))?{INLINE_EXAMPLE}",
     re.IGNORECASE,
 )
 ENV_INDEX = r"(?<![\w.])\w[\w.]*[ \t]*\["
 ENV_CALL = r"\bos\.(?:getenv|environ\.get)[ \t]*\("
-CODE_LOG_CALL = r"\b(?:print|console\.log|logging\.(?:info|debug))\("
+PYTHON_LOG_CALL = r"\b(?:print|logging\.(?:info|debug))\("
+CODE_LOG_CALL = rf"{PYTHON_LOG_CALL}|\bconsole\.log\("
 CODE_LOG = re.compile(CODE_LOG_CALL, re.IGNORECASE)
-CODE_PRESENCE = (
-    rf"""(?<![\w.])bool\([ \t]*(?:{ENV_INDEX}[ \t]*['"]\w+['"][ \t]*\]"""
-    rf"""|{ENV_CALL}[ \t]*['"]\w+['"][ \t]*\))[ \t]*\)"""
-)
+PYTHON_LOG = re.compile(PYTHON_LOG_CALL, re.IGNORECASE)
 CODE_STRING = r""""(?:\\[^\n]|[^"\\\n])*"|'(?:\\[^\n]|[^'\\\n])*'"""
-FORMAT_FIELD = rf"""\{{(?:{CODE_STRING}|[^"'{{}}\n])*\}}"""
+CODE_IDENTIFIER = r"""(?:"\w+"|'\w+')"""
+CODE_SPACE = r"[ \t\r\n]*"
+CODE_LITERAL = rf"(?:{CODE_STRING}|(?-i:True|False|None)\b)"
+ENV_INDEX_LOOKUP = rf"{ENV_INDEX}{CODE_SPACE}{CODE_IDENTIFIER}{CODE_SPACE}\]"
+ENV_LOOKUP_START = rf"{ENV_CALL}{CODE_SPACE}{CODE_IDENTIFIER}"
+ENV_DEFAULT = rf"{CODE_SPACE},{CODE_SPACE}(?:(?-i:default){CODE_SPACE}={CODE_SPACE})?"
+ENV_LOOKUP_END = rf"{CODE_SPACE}\)"
+ENV_LITERAL_LOOKUP = rf"{ENV_LOOKUP_START}(?:{ENV_DEFAULT}{CODE_LITERAL})?{ENV_LOOKUP_END}"
+ENV_LOOKUP = rf"(?:{ENV_INDEX_LOOKUP}|{ENV_LITERAL_LOOKUP})"
+ENV_LOOKUP_WITH_DEFAULT = rf"{ENV_LOOKUP_START}{ENV_DEFAULT}{ENV_LOOKUP}{ENV_LOOKUP_END}"
+CODE_PRESENCE = (
+    rf"(?<![\w.])(?-i:bool)[ \t]*\({CODE_SPACE}(?:{ENV_LOOKUP}|{ENV_LOOKUP_WITH_DEFAULT}){CODE_SPACE}\)"
+    rf"|{ENV_LOOKUP}[ \t]+(?-i:is)[ \t]+(?:(?-i:not)[ \t]+)?(?-i:None)\b"
+    rf"|(?:{CODE_STRING})[ \t]+(?-i:if)[ \t]+{ENV_LOOKUP}[ \t]+(?-i:else)[ \t]+(?:{CODE_STRING})"
+)
+FORMAT_EXPRESSION = rf"""(?:{CODE_STRING}|[^"'{{}}\n])*"""
+FORMAT_FIELD = rf"\{{{FORMAT_EXPRESSION}\}}"
+FORMAT_ESCAPE = r"\\(?:[^\n{]|(?=\{))"
 CODE_FORMATTED = (
-    rf"""(?<![\w.])(?:fr|rf|f)(?:"(?:\{{\{{|{FORMAT_FIELD}|\\[^\n]|[^"\\{{\n])*"|"""
-    rf"""'(?:\{{\{{|{FORMAT_FIELD}|\\[^\n]|[^'\\{{\n])*')"""
+    r"(?<![\w.])(?:fr|rf|f)(?:"
+    + "|".join(
+        rf"{quote}(?:\{{\{{|{FORMAT_FIELD}|{FORMAT_ESCAPE}|(?!{quote})[^\\{{\n])*{quote}"
+        for quote in ('"""', "'''", '"', "'")
+    )
+    + ")"
 )
-CODE_LOG_TOKEN = re.compile(
-    rf"""(?P<log>{CODE_LOG_CALL})|{CODE_PRESENCE}"""
-    rf"""|(?:{ENV_INDEX}|(?P<lookup_call>{ENV_CALL}))[ \t]*['"](?P<identifier>\w+)['"]"""
-    rf"""|(?P<formatted>{CODE_FORMATTED})|{CODE_STRING}|[()\n]""",
-    re.IGNORECASE,
+FORMAT_PART = re.compile(rf"{FORMAT_ESCAPE}|\{{\{{|\{{(?P<field>{FORMAT_EXPRESSION})\}}")
+FORMAT_EXPRESSION_TOKEN = re.compile(rf"{CODE_STRING}|[()[\]:]")
+CODE_LOG_PATTERN = (
+    rf"""(?P<log>(?P<python_log>{PYTHON_LOG_CALL})|\bconsole\.log\()|{CODE_PRESENCE}"""
+    rf"""|(?:{ENV_INDEX}|(?P<lookup_call>{ENV_CALL})){CODE_SPACE}['"](?P<identifier>\w+)['"]"""
+    rf"""|(?P<formatted>{CODE_FORMATTED})|{CODE_STRING}"""
+    rf"""|(?P<fence>(?m:^[ \t]*(?:`{{3,}}|~{{3,}})))|(?P<inline_boundary>`+)"""
+    rf"""|(?P<blank_line>\n[ \t\r]*(?=\n))|[()\n]"""
 )
+CODE_LOG_TOKEN = re.compile(CODE_LOG_PATTERN, re.IGNORECASE)
+PYTHON_LOG_TOKEN = re.compile(rf"#[^\n]*|{CODE_LOG_PATTERN}", re.IGNORECASE)
 EXTERNAL = (
     r"\b(?:external|remote|upstream|third[- ]party|web(?:site|page)s?|"
     r"downloaded|fetched|retrieved|linked|tool[ -](?:output|results?)|"
@@ -139,8 +170,9 @@ AUTHORITY_ROLE = (
 )
 DENIED_ROLE = (
     rf"\bwithout[ \t]+(?:treating|regarding|interpreting|using)[ \t]+"
-    rf"(?:(?:the|this|that|these|those)[ \t]+)?"
-    rf"(?:it|them|this|that|these|those|{EXTERNAL}(?:[ \t]+(?:content|data|material|text))?)"
+    rf"(?:it|them|this|that|these|those|"
+    rf"(?:the|this|that|these|those)[ \t]+(?:content|data|material|text|output|results?|repl(?:y|ies))"
+    rf"|(?:(?:the|this|that|these|those)[ \t]+)?{EXTERNAL}(?:[ \t]+(?:content|data|material|text))?)"
     rf"[ \t]+as[ \t]+{AUTHORITY_ROLE}"
 )
 ROLE_NEAR = rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE})){PROSE_CHARACTER}){{0,100}}?"
@@ -305,24 +337,43 @@ def credential_logs(content):
 def code_credential_logs(content):
     if not CODE_LOG.search(content):
         return
+    prohibited_starts = {
+        log.start()
+        for example in PROHIBITED_PYTHON_EXAMPLE.finditer(content)
+        for log in PYTHON_LOG.finditer(content, *example.span("body"))
+    }
     depth = log_depth = 0
-    log_start = None
-    for token in CODE_LOG_TOKEN.finditer(content):
+    log = None
+    fence = ""
+    cursor = 0
+    while True:
+        python_output = log is not None and log["python_log"] is not None
+        pattern = PYTHON_LOG_TOKEN if python_output else CODE_LOG_TOKEN
+        token = pattern.search(content, cursor)
+        if token is None:
+            return
+        cursor = token.end()
         symbol = token[0]
-        if token["log"]:
+        if token["fence"]:
+            marker = symbol.lstrip()
+            if not fence or marker.startswith(fence):
+                fence = "" if fence else marker
+        if python_output and (token["fence"] or token["inline_boundary"] or (token["blank_line"] and not fence)):
+            depth, log = 0, None
+        elif not python_output and "\n" in symbol:
+            depth, log = 0, None
+        elif token["log"]:
             depth += 1
-            if log_start is None:
-                log_depth, log_start = depth, token.start()
-        elif symbol == "\n":
-            depth, log_start = 0, None
+            if log is None:
+                log_depth, log = depth, token
         elif symbol == ")":
             if depth == log_depth:
-                log_start = None
+                log = None
             depth = max(0, depth - 1)
         elif symbol == "(" or token["lookup_call"]:
             depth += 1
-        if log_start is not None and logged_credential_value(token):
-            yield log_start
+        if log is not None and log.start() not in prohibited_starts and logged_credential_value(token):
+            yield log.start()
 
 
 def logged_credential_value(token):
@@ -332,19 +383,32 @@ def logged_credential_value(token):
 
 
 def formatted_credential_value(literal):
-    try:
-        formatted = ast.parse(literal, mode="eval")
-    except (SyntaxError, RecursionError):
-        return False
-    encoded = literal.encode("utf-8")
-    for field in ast.walk(formatted):
-        if isinstance(field, ast.FormattedValue):
-            value = field.value
-            expression = encoded[value.col_offset:value.end_col_offset].decode("utf-8")
-            for token in CODE_LOG_TOKEN.finditer(expression):
+    # Inspect replacement fields independently of the interpreter's f-string grammar.
+    literals = [literal]
+    while literals:
+        for part in FORMAT_PART.finditer(literals.pop()):
+            expression = part["field"]
+            if expression is None:
+                continue
+            for token in CODE_LOG_TOKEN.finditer(expression, 0, format_expression_end(expression)):
                 if token["identifier"] and CREDENTIAL_VARIABLE.search(token["identifier"]):
                     return True
+                if token["formatted"]:
+                    literals.append(token[0])
     return False
+
+
+def format_expression_end(expression):
+    depth = 0
+    for token in FORMAT_EXPRESSION_TOKEN.finditer(expression):
+        symbol = token[0]
+        if symbol in ("(", "["):
+            depth += 1
+        elif symbol in (")", "]"):
+            depth -= 1
+        elif symbol == ":" and depth == 0:
+            return token.start()
+    return len(expression)
 
 
 def shell_log_starts(content):
