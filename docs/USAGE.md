@@ -588,13 +588,28 @@ duet --lead codex:coder --partner agy:reviewer \
     git show --no-ext-diff --no-textconv HEAD'
 ```
 
-Use `--permission-mode plan` to select Antigravity's read-only tool profile.
+Use `--permission-mode plan` to select Antigravity's read-only tool profile
+(`--mode plan` plus `read_file`-only tools; CLI 1.5.25 logs a benign stderr
+warning about `--mode plan` with `--disable-slash-commands` while still
+applying plan-mode workspace scoping).
 Duet accepts `default`, `acceptEdits`, `plan`, and `bypassPermissions` for
 Antigravity. It rejects unknown values before launch.
 Give a plan-mode reviewer the patch or changed file paths. Duet supplies the
-peer's working directory for absolute file reads. The regular profile includes
-editing and terminal tools. For headless shell checks, permit the required
-commands in Antigravity before launch. See the [subagent policy](SUBAGENTS.md).
+peer's working directory for absolute file reads. In headless mode (tested on
+CLI 1.5.25), `read_file` permits normal files inside `--cwd`, explicit
+`--add-dir` roots (plus the other peer's derived worktree), and `$TMPDIR`
+(on macOS `/tmp` is outside `$TMPDIR`), while auto-denying symlinks that
+resolve outside allowed roots and protected paths such as `.env*` and `.git/*`
+(accounts without `auto` mode enforce the same workspace scope outside `plan`
+mode). Include short approved external excerpts in `--task @FILE`, or pass a
+narrow `--add-dir DIR` only when all receiving peers are authorized to access
+that directory. The regular profile includes editing and terminal tools. For
+headless shell checks, permit the required commands in Antigravity before
+launch. Whenever Antigravity reports any `denied_actions` in a headless turn,
+Duet stops the turn with `agent_error` (even if partial assistant text was
+emitted) without adopting a new session, writing a receipt, or counting an
+approval; inspect the `[duet] AGENT ERROR` block for the denied action counts
+and next steps. See the [subagent policy](SUBAGENTS.md).
 
 If you specify effort, Duet passes `low`, `medium`, `high`, `xhigh`, and
 `max` unchanged with `--effort`. The available levels depend on the
@@ -1029,12 +1044,15 @@ kickoff entry. `last_completed_turn` and `last_timeout` each have
 their own `tool_denials` count; `active_turn` has none. In state that Duet
 writes, `last_timeout.tool_denials` is always `null`, because a failed or
 timed-out call records nothing. The total counts only
-turns whose backend reports denials (today Claude), so `0` does not cover
-Codex or other backends. The value is `null` when no turn recorded the field,
-for example with other backends, dry runs, or older Claude CLIs. A value above
-zero means that some checks that needed the denied tools did not run. Status
-never shows tool names, commands, or tool input. Invalid saved values become
-`null`.
+turns whose backend reports denials on completed turns (Claude, plus an
+Antigravity turn that explicitly returns an empty `denied_actions` list;
+nonempty Antigravity denials stop with `agent_error` and record nothing on the
+failed turn), so `0` does not cover Codex or other backends. The value is
+`null` when no turn recorded the field, for example with other backends,
+Antigravity clean turns that omit `denied_actions`, dry runs, or older Claude
+CLIs. A value above zero means that some checks that needed the denied tools
+did not run. Status never shows tool names, commands, or tool input. Invalid
+saved values become `null`.
 
 The matching launch handoff is written by `--run-info-file FILE` with
 `schema_version: 1`, `kind: duet.run`, `duet_version`, `run_id`, absolute
@@ -1145,7 +1163,7 @@ Use `--list` to triage ("which runs are still alive?") and `--status <run-id>` t
 | `duet --stop RUN --immediate` | validates and signals only that run's supervisor; terminates its active child process group, then exits with `reason=force_stop` |
 | per-turn agent timeout, `--on-turn-timeout stop` (default) | turn rc=124 or timeout exception, error inserted, loop stops with `reason=timeout` |
 | per-turn agent timeout, `--on-turn-timeout continue` (review recipe default) | the timeout block becomes that agent's reply and the partner takes the next turn; a second consecutive timeout, a timeout on the final turn, or a Ctrl-C during the timed-out turn still stops with `reason=timeout`. Seed extraction and forced turns are always terminal on timeout |
-| agent command failure or malformed required output | error inserted, loop stops with `reason=agent_error` |
+| agent command failure, malformed required output, or Antigravity headless permission denial | error inserted, loop stops with `reason=agent_error` |
 | Codex peers share a working directory and a peer requires a cwd-keyed resume | Duet stops with `reason=setup_error`. A refusal before the call adds a `setup_error` transcript block. The launch exits 1 and `--status` reports the terminal run with exit 0 |
 | a ZCode peer fails its launch check | error names the agent and the fix, no agent runs, run stops with `reason=setup_error` and exit code 1; for a peer in a worktree, the MCP check runs after the configured kickoff command; `--dry-run` skips the check |
 
@@ -1210,7 +1228,10 @@ reply. The note goes to the transcript and to the partner's next message:
 
 The note never blocks convergence. Duet detects convergence on the agent's own
 reply text, before it adds the note. `state.json` stores only tool names and
-counts for each turn, never tool input.
+counts for each turn, never tool input. Antigravity behaves differently in
+headless mode: because `agy` aborts a turn immediately on denial, Duet treats
+any nonempty `denied_actions` list as a failed turn (`agent_error`) instead of
+accepting truncated text or an approval.
 
 After a non-dry run that ends with `converged` or `converged_after_force`,
 Duet prints this line:
