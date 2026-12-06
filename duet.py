@@ -6233,10 +6233,10 @@ def run_duet(cfg: DuetConfig) -> dict:
     )
     if seed_failure_state is not None:
         return seed_failure_state
-    log(cfg.agents[0].name, cfg.agents[0].role, seed, kind="seed")
     last_msg = seed
     if original_brief is not None and cfg.task_from_cmd and not cfg.kickoff:
         last_msg = original_brief
+    log(cfg.agents[0].name, cfg.agents[0].role, last_msg, kind="seed")
 
     # Partner (agent[1]) normally speaks first in the loop, replying to the seed.
     # `codex-review` starts with the lead reviewer. `--continue` selects the

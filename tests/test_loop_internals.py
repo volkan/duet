@@ -87,12 +87,20 @@ class TestLoopInternals(unittest.TestCase):
                 self.assertIs(call.call_args_list[0].args[0], cfg.agents[start])
                 self.assertIs(call.call_args_list[1].args[0], cfg.agents[1 - start])
                 original_block = f"### {section}\n\n````text\n{seed}\n````"
+                transcript = pathlib.Path(state["transcript_path"]).read_text(encoding="utf-8")
+                seed_section = transcript.split(
+                    f"\n## {cfg.agents[start].name} ({cfg.agents[start].role}) — agent\n", 1
+                )[0]
                 if seed_args[0] == "--task-from-cmd":
                     self.assertTrue(messages[0].endswith(original_block))
                     self.assertEqual(messages[0].count(seed), 1)
                     self.assertEqual(state["task"], seed)
+                    self.assertIn(original_block, seed_section)
+                    self.assertIn("Use the kickoff command output as task data.", seed_section)
                 else:
                     self.assertEqual(messages[0], seed)
+                    self.assertEqual(seed_section.split("\n\n", 1)[1], f"{seed}\n")
+                    self.assertNotIn("Original kickoff command output", seed_section)
                 self.assertIn(original_block, messages[1])
                 self.assertEqual(messages[1].count(seed), 1)
                 self.assertIn(f"Latest peer handoff\n\n````text\n{first_reply}\n````",

@@ -139,7 +139,9 @@ The full how-to and the per-change matrix live in `docs/USAGE.md`
 
 `run_duet` and `ask_force` use `_handoff_message` for automatic and human-requested turns.
 The opener receives the selected seed. When it comes from a command, label its stdout
-as task data for the opener and for the other fresh peer. On continuation, distinguish
+as task data for the opener and for the other fresh peer. A fresh `--task-from-cmd`
+run also records the labeled command-output block in the initial `transcript.md` seed
+entry, while `state["task"]` keeps the raw output. On continuation, distinguish
 appended command output from a user's `--task` or `--kickoff` instruction.
 A later speaker gets the original brief with the latest
 handoff on its first fresh turn. `seen_first_turn` covers resumed sessions and successful turns.

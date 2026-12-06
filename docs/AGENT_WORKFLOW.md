@@ -39,9 +39,12 @@ staged skill snapshot before each commit, use `make install-skill-security-hook`
 The installer does not replace an existing hook or a configured `core.hooksPath`.
 Native approval and published audits remain separate from this check.
 
-The local gate flags known patterns for credential exposure (W007), external
-content treated as authority (W011), and remote instructions or configuration
-used at runtime (W012). Findings identify paths, lines, and rules without
+The offline scanner checks deterministic W007 and W012 patterns plus file,
+symlink, and index safety. W007 flags secret literals and shell, Python, or
+JavaScript credential output. W012 flags remote execution and unreviewed remote catalog or
+configuration endpoints. Review external-instruction boundaries (W011) and prose
+guidance through the `duet-maintenance` skill and hosted audits, not
+natural-language regexes. Findings identify paths, lines, and rules without
 printing source text. The check does not detect every unsafe instruction, test
 credentials or APIs, or guarantee a pass from a remote audit. It scans UTF-8
 files up to 1 MiB in the skill trees. In a Git checkout, the working-tree scan
