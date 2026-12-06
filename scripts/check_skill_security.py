@@ -158,9 +158,16 @@ EXTERNAL_LOCATION = rf"(?:{EXTERNAL}|https?://)"
 CONTROL = r"\b(?:instructions?|prompts?|commands?|execution rules?|permissions?|(?:control |runtime )?config(?:uration)?)\b"
 AUTHORITY_VERB = r"(?:follow|obey|execute|apply|carry out|use|treat|interpret|regard|import|load|fetch|download|retrieve)"
 COORDINATOR = r"(?:but|and|then)[ \t]+(?:then[ \t]+)?"
+COORDINATED_VERB = rf"\b{COORDINATOR}(?={AUTHORITY_VERB}\b)"
+# An explicit new subject starts a separate directive. A pronoun or a
+# reference to the same output can carry the subject into the next verb.
+SAME_SUBJECT = (
+    r"(?:it|them)\b|(?:this|that|these|those)(?:\s+(?:content|data|output|results?|repl(?:y|ies)))?\s+as\b"
+)
+INDEPENDENT_VERB = rf"{COORDINATED_VERB}(?!{AUTHORITY_VERB}\s+(?:{SAME_SUBJECT}))"
 AUTHORITY_BOUNDARY = (
     r"\b(?:instead[ \t]+of|rather[ \t]+than|as[ \t]+opposed[ \t]+to)\b"
-    rf"|,[ \t]*(?:(?:not|never)[ \t]+(?!only\b)|{COORDINATOR}(?={AUTHORITY_VERB}\b))"
+    rf"|{INDEPENDENT_VERB}|,[ \t]*(?:not|never)[ \t]+(?!only\b)"
     rf"|\b(?:not|never|don['’]t)[ \t]+(?=(?:as|from|{AUTHORITY_VERB})\b|(?:the[ \t]+)?{EXTERNAL})"
 )
 PROSE_CHARACTER = r"(?:[^.!?;\n]|\n(?![ \t]*\n))"
@@ -178,7 +185,7 @@ DENIED_ROLE = (
     rf"[ \t]+as[ \t]+{AUTHORITY_ROLE}"
 )
 ROLE_NEAR = rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE})){PROSE_CHARACTER}){{0,100}}?"
-AUTHORITY_DIRECTIVE = rf"(?:{DIRECTIVE}|(?<=[;,])[ \t]*(?:{COORDINATOR})?(?:\*\*)?)"
+AUTHORITY_DIRECTIVE = rf"(?:{DIRECTIVE}|(?<=[;,])[ \t]*(?:{COORDINATOR})?(?:\*\*)?|{COORDINATED_VERB})"
 DOWNLOAD = r"\b(?:curl|wget)\b"
 INTERPRETER = r"(?:bash|dash|sh|zsh|fish|python[23]?|node|ruby|perl)\b"
 RUNTIME_OPTION = r"\b(?:models?|providers?|variants?|(?:reasoning[ _-])?effort|permissions?|sandbox|settings?)\b"
@@ -322,35 +329,62 @@ def credential_value_requested(content, request, end):
 # go through the scanner's existing lexical credential checks.
 MAX_PARSE_CHARS = 8192
 FENCE_LINE = re.compile(r"^[ \t]*(?P<marker>`{3,}|~{3,})(?P<info>[^\n]*)$")
-BLOCK_START = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6}|>)[ \t]+")
+BLOCK_START = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]+")
+QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
 PYTHON_LANGUAGES = {"py", "python", "python3"}
+
+
+def quote_prefix(line, limit):
+    width = depth = 0
+    while limit is None or depth < limit:
+        marker = QUOTE_MARKER.match(line, width)
+        if marker is None:
+            break
+        width = marker.end()
+        depth += 1
+    return width, depth
+
+
+def closes_fence(marker, fence):
+    return marker and marker["marker"].startswith(fence) and not marker["info"].strip()
 
 
 def markdown_blocks(content):
     """Yield physical offsets and bodies of paragraphs or fenced examples."""
-    start = cursor = 0
+    start = cursor = depth = 0
     fence = language = None
-    for line in content.splitlines(keepends=True):
-        end = cursor + len(line)
-        marker = FENCE_LINE.match(line.rstrip("\r\n"))
-        if fence is not None:
-            if marker and marker["marker"].startswith(fence) and not marker["info"].strip():
-                yield start, content[start:cursor], language
-                start = end
-                fence = None
-        elif marker:
-            if start < cursor:
-                yield start, content[start:cursor], None
+    lines = []
+    for line in io.StringIO(content):
+        prefix, level = quote_prefix(line, depth if fence else None)
+        body = line[prefix:]
+        marker = FENCE_LINE.match(body.rstrip("\n"))
+        blank = not body.strip(" \t\n")
+        item = BLOCK_START.match(body)
+        if not level and lines and not any((fence, blank, marker, item)):
+            level = depth  # A lazy continuation belongs to the quoted paragraph.
+        if level != depth or (not fence and (blank or marker or item)):
+            if lines:
+                yield start, "".join(lines), language
+                lines = []
+            if level != depth:
+                fence = language = None
+        depth = level
+        if fence and closes_fence(marker, fence):
+            if lines:
+                yield start, "".join(lines), language
+                lines = []
+            fence = language = None
+        elif not fence and marker:
             fence = marker["marker"]
             language = (marker["info"].strip().lower().split() or [""])[0]
-            start = end
-        elif not line.strip() or BLOCK_START.match(line):
-            if start < cursor:
-                yield start, content[start:cursor], None
-            start = cursor if line.strip() else end
-        cursor = end
-    if start < cursor:
-        yield start, content[start:cursor], language if fence else None
+        elif fence or not blank:
+            if not lines:
+                start = cursor
+            # Keep source columns and physical newlines intact for all detectors.
+            lines.append(" " * prefix + body)
+        cursor += len(line)
+    if lines:
+        yield start, "".join(lines), language
 
 
 def credential_lookup(node):
@@ -437,29 +471,65 @@ def output_warns(source):
     return any(logged_credential_value(token) for token in PYTHON_LOG_TOKEN.finditer(source))
 
 
+def physical_line_starts(source):
+    return [0] + [match.end() for match in re.finditer("\n", source)]
+
+
+def python_tokens(content, lines):
+    """Restart at a physical line after a recoverable tokenizer interruption."""
+    reader = io.StringIO(content)
+    base = 0
+    while base < len(lines):
+        try:
+            for token in tokenize.generate_tokens(reader.readline):
+                if token.type == tokenize.ERRORTOKEN and token.string in ("'", '"'):
+                    # Older tokenizers emit the unmatched single quote as a token.
+                    restart = base + token.start[0]
+                    break
+                yield base, token
+            else:
+                return
+        except IndentationError as error:
+            # Retry the rejected line in a fresh indentation context.
+            restart = max(base + 1, base + error.lineno - 1)
+        except tokenize.TokenError as error:
+            reason, (row, _) = error.args
+            if "multi-line string" in reason or "triple-quoted" in reason or "multi-line statement" in reason:
+                return
+            restart = base + max(1, row)
+        except SyntaxError as error:
+            restart = base + max(1, error.lineno or 1)
+        if restart >= len(lines):
+            return
+        base = restart
+        yield base, None
+        reader.seek(lines[base])
+
+
 def lex_output_calls(content):
     """Find outer call spans using Python's lexical rules. Never evaluate examples."""
-    lines = [0]
-    lines.extend(match.end() for match in re.finditer("\n", content))
+    lines = physical_line_starts(content)
     start = None
     depth = 0
-    try:
-        for token in tokenize.generate_tokens(io.StringIO(content).readline):
-            if token.type == tokenize.NAME and start is None:
-                position = lines[token.start[0] - 1] + token.start[1]
-                if CODE_LOG.match(content, position):
-                    start = position
-            elif start is not None and token.type == tokenize.OP:
-                if token.string == "(":
-                    depth += 1
-                elif token.string == ")":
-                    depth -= 1
-                    if not depth:
-                        end = lines[token.end[0] - 1] + token.end[1]
-                        yield start, end
-                        start = None
-    except (tokenize.TokenError, IndentationError, SyntaxError):
-        pass
+    for base, token in python_tokens(content, lines):
+        if token is None:
+            if start is not None:
+                yield start, lines[base]
+            start = None
+            depth = 0
+        elif token.type == tokenize.NAME and start is None:
+            position = lines[base + token.start[0] - 1] + token.start[1]
+            if CODE_LOG.match(content, position):
+                start = position
+        elif start is not None and token.type == tokenize.OP:
+            if token.string == "(":
+                depth += 1
+            elif token.string == ")":
+                depth -= 1
+                if not depth:
+                    end = lines[base + token.end[0] - 1] + token.end[1]
+                    yield start, end
+                    start = None
     if start is not None:
         yield start, len(content)
 
@@ -567,6 +637,56 @@ def shell_credential_logs(content, prohibited):
         elif log_start is not None and quote != "'" and token["identifier"]:
             if CREDENTIAL_VARIABLE.search(token["identifier"]):
                 yield log_start
+
+
+def comparison_literals(statement):
+    # Parse a compound statement's header independently of its indented suite.
+    if statement.rstrip().endswith(":"):
+        statement = statement.rstrip() + " pass"
+    tree = parse_example(statement, "exec")
+    if tree is None:
+        return
+    lines = physical_line_starts(statement)
+    rows = statement.split("\n")
+
+    def position(row, byte_column):
+        line = rows[row - 1]
+        column = byte_column if line.isascii() else len(line.encode()[:byte_column].decode())
+        return lines[row - 1] + column
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Compare):
+            for operand in (node.left, *node.comparators):
+                if isinstance(operand, ast.Constant) and isinstance(operand.value, str):
+                    yield position(operand.lineno, operand.col_offset), position(operand.end_lineno, operand.end_col_offset)
+
+
+def compared_shell_examples(content):
+    warnings_found = sorted(set(shell_credential_logs(join_shell_lines(content), ())))
+    if not warnings_found:
+        return set()
+    # Shell syntax inside a literal operand of a Python comparison is data.
+    # Inspect only logical statements that actually produced a shell finding.
+    lines = physical_line_starts(content)
+    excluded = set()
+    start = None
+    for base, token in python_tokens(content, lines):
+        if token is None:
+            start = None
+        elif token.type == tokenize.NEWLINE and start is not None:
+            end = lines[base + token.start[0] - 1] + token.start[1]
+            first = bisect_left(warnings_found, start)
+            if first < len(warnings_found) and warnings_found[first] < end:
+                for left, right in comparison_literals(content[start:end]):
+                    lo = bisect_left(warnings_found, start + left, first)
+                    hi = bisect_left(warnings_found, start + right, lo)
+                    excluded.update(warnings_found[lo:hi])
+            start = None
+        elif start is None and token.type not in (
+            tokenize.INDENT, tokenize.DEDENT, tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENDMARKER
+        ):
+            start = lines[base + token.start[0] - 1] + token.start[1]
+    return excluded
 
 
 def shell_credential_quote(content, token, quote, log_start):
@@ -776,7 +896,7 @@ class Paragraph:
         self.original = []
         parts = []
         offset = size = 0
-        for line in source.splitlines(keepends=True):
+        for line in io.StringIO(source):
             body = line.rstrip(" \t\r\n")
             piece = body.lstrip(" \t") if parts else body
             self.starts.append(size)
@@ -803,7 +923,7 @@ class Paragraph:
                 for match in pattern.finditer(self.text)]
 
 
-def paragraph_findings(source, shell_source, language, scan_examples):
+def paragraph_findings(source, language, scan_examples):
     paragraph = Paragraph(source)
     text = paragraph.text
     for pos in credential_requests(text, paragraph.directive_starts(PROSE_DIRECTIVE)):
@@ -816,9 +936,11 @@ def paragraph_findings(source, shell_source, language, scan_examples):
             if rule.match(scanned, start):
                 yield paragraph.position(start), code, message
     prohibited_shell = paragraph.prohibited_spans(PROHIBITED_SHELL_EXAMPLE) if language is None else ()
-    for pos in shell_credential_logs(shell_source, prohibited_shell):
+    if not scan_examples:
+        return
+    for pos in shell_credential_logs(join_shell_lines(source), prohibited_shell):
         yield pos, "W007", W007_MESSAGE
-    if not scan_examples or not CODE_LOG.search(source):
+    if not CODE_LOG.search(source):
         return
     if language is not None:
         for pos in code_credential_logs(source, language in PYTHON_LANGUAGES):
@@ -826,15 +948,37 @@ def paragraph_findings(source, shell_source, language, scan_examples):
         return
     prohibited = set(paragraph.prohibited_spans(PROHIBITED_PYTHON_EXAMPLE))
     cursor = 0
-    for example in INLINE_CODE.finditer(source):
-        for pos in code_credential_logs(source[cursor:example.start()], False):
+    for example in INLINE_CODE.finditer(paragraph.text):
+        start, end = (paragraph.position(pos) for pos in example.span())
+        body = tuple(paragraph.position(pos) for pos in example.span("body"))
+        for pos in code_credential_logs(source[cursor:start], False):
             yield cursor + pos, "W007", W007_MESSAGE
-        for pos in code_credential_logs(example["body"], True):
-            if example.span("body") not in prohibited or not PYTHON_LOG.match(example["body"], pos):
-                yield example.start("body") + pos, "W007", W007_MESSAGE
-        cursor = example.end()
+        inline = source[body[0]:body[1]]
+        for pos in code_credential_logs(inline, True):
+            if body not in prohibited or not PYTHON_LOG.match(inline, pos):
+                yield body[0] + pos, "W007", W007_MESSAGE
+        cursor = end
     for pos in code_credential_logs(source[cursor:], False):
         yield cursor + pos, "W007", W007_MESSAGE
+
+
+def join_shell_lines(content):
+    return re.sub(r"\\[ \t]*\n", lambda match: " " * len(match[0]), content)
+
+
+def markdown_findings(content, python_source):
+    file_examples = compared_shell_examples(content) if python_source else set()
+    for start, source, language in markdown_blocks(content):
+        examples = compared_shell_examples(source) if language in PYTHON_LANGUAGES else set()
+        for offset, code, message in paragraph_findings(source, language, not python_source):
+            if code != "W007" or (offset not in examples and start + offset not in file_examples):
+                yield start + offset, code, message
+    if python_source:
+        for offset in shell_credential_logs(join_shell_lines(content), ()):
+            if offset not in file_examples:
+                yield offset, "W007", W007_MESSAGE
+        for offset in code_credential_logs(content, True):
+            yield offset, "W007", W007_MESSAGE
 
 
 def scan_text(data, python_source=False):
@@ -847,17 +991,13 @@ def scan_text(data, python_source=False):
     if "\0" in content:
         raise ScanError("file contains a NUL byte")
     # Keep offsets so shell line continuations produce the original source line.
-    joined = re.sub(r"\\[ \t]*\r?\n", lambda match: " " * len(match[0]), content)
+    # CommonMark and Python recognize CR, LF and CRLF as physical line endings.
+    content = content.replace("\r\n", "\n").replace("\r", "\n")
+    joined = join_shell_lines(content)
     prose, catalog_urls = url_prose(joined)
     newlines = [index for index, character in enumerate(content) if character == "\n"]
-    findings = set()
-    for start, source, language in markdown_blocks(content):
-        shell_source = joined[start:start + len(source)]
-        for offset, code, message in paragraph_findings(source, shell_source, language, not python_source):
-            findings.add((bisect_left(newlines, start + offset) + 1, code, message))
-    if python_source:
-        for offset in code_credential_logs(content, True):
-            findings.add((bisect_left(newlines, offset) + 1, "W007", W007_MESSAGE))
+    findings = {(bisect_left(newlines, pos) + 1, code, message)
+                for pos, code, message in markdown_findings(content, python_source)}
     # Literal secret forms and direct runtime calls also apply outside prose.
     for code, message, rule in DIRECT_RULES:
         for match in rule.finditer(prose if code == "W012" else joined):
