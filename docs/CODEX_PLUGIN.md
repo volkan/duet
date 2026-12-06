@@ -251,6 +251,10 @@ members of a mutually exclusive pair even when one appears later. For example,
 `--require-worktree`. The skill also leaves recap unset for custom commands so
 an explicit `--no-recap` cannot conflict with a pre-added `--recap`.
 
+Duet runs the command you select and sends labeled stdout to the peers as task
+data. You authorize any changes to scope, permissions, or follow-up actions.
+See [command inputs](USAGE.md#drive-duet-from-any-tool-any-folder).
+
 Review a PR diff:
 
 ```text

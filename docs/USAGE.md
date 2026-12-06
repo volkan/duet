@@ -148,7 +148,11 @@ and paste the command and output.
 
 ## Drive duet from any tool, any folder
 
-`--task` and `--kickoff` accept literal text, `@file`, or `@-` for stdin. `--task-from-cmd` runs a shell command in the target `--cwd` and uses stdout as the kickoff task, while streaming the command's stderr live.
+`--task` and `--kickoff` accept literal text, `@file`, or `@-` for stdin.
+`--task-from-cmd` runs the command you select in the target `--cwd` and
+streams stderr live. Duet labels stdout as kickoff command output and sends it
+as task data. You set the task scope, permissions, and any allowed follow-up
+actions.
 
 In a fresh run with two new sessions, Duet sends the selected opening brief
 to both peers on their first turns. The second peer also receives the first
@@ -407,23 +411,16 @@ upstream command and does not pre-add `--recap`, keeping `--no-recap` valid.
 
 ## Real loop test
 
-`make test` is the fast regression suite — it runs the stdlib unit tests in
-`tests/test_duet.py` (pure-function coverage of the convergence detector,
-codex/copilot/opencode session-id parsers, recap header parser, file-path heuristic, reasoning
-maps, partner spec parser, markdown fence sizer, age formatter, and status
-heuristic) followed by `scripts/smoke.sh` dry-run cases that exercise the
-CLI surface and exit-code contract). Use `make unit-test` or
-`make smoke-test` to run just one half.
+`make test` runs the offline skill scan, the stdlib unit tests under `tests/`,
+and the `scripts/smoke.sh` cases that exercise the CLI and its exit codes.
+Use `make skill-security-check`, `make unit-test`, or `make smoke-test` to run
+one check.
 
-`make ci` runs the fast local merge gate — `make test` plus
-`make reasoning-check` (the reasoning-effort translation check),
-`make complexity` (a stdlib cyclomatic-complexity/length budget that guards
-this single file against sprawl), and `make distribution-check` (source
-package/plugin metadata validation, including the Claude and Codex plugin
-files). GitHub Actions also runs package artifact validation, an
-installed-wheel smoke test, and `claude plugin validate .` on every PR;
-`.github/BRANCH_PROTECTION.md` shows how to make all jobs required (admins
-keep a force-merge escape hatch).
+`make ci` runs the local merge gate. It adds checks for reasoning levels, code
+complexity, source and plugin metadata, and the ChatGPT plugin. GitHub Actions
+also validates package artifacts, the installed wheel, and the Claude Code
+plugin on every PR. See [branch protection](../.github/BRANCH_PROTECTION.md) for
+the required checks.
 
 To check the actual product loop with real agents, run:
 
@@ -531,7 +528,7 @@ change is risky:
 
 | change | run before commit/PR |
 |---|---|
-| any change at all | `make ci` (unit + reasoning + smoke + complexity + distribution) — the hard floor; it must be green |
+| any change at all | `make ci` must pass, including the offline skill scan |
 | a pure helper, flag, exit code, or YAML key | `make ci` (its unit/smoke case is mandatory in the same commit — see the sync table in `../CLAUDE.md`) |
 | backend adapter / `call_*` / session-resume / convergence / worktree / force-prompt — anything that affects the live loop | `make ci` **and** a real `make loop-test` for the affected backend(s); for a new or changed backend, run the loop-test with that backend (`--lead-backend`/`--partner-backend`); use an OpenCode model without credentials only when OpenCode currently offers it that way |
 | packaging / plugin / release tooling | `make ci` + `make package-check` (+ `make plugin-check`) |
@@ -690,9 +687,9 @@ ends the run with `kickoff_error`. The `result` text has the same size limit as
 `kind: "kickoff"`. Its `tool_denials` field records the counts for that kickoff
 when Claude reports them. Duet adds the denial note to the kickoff output.
 When that output is the opening brief, both fresh peers receive the note on
-their first turns. A custom `--task-from-cmd` stays plain text, even when it
-prints Claude JSON. The kickoff entry does not change loop turn numbers or
-`turns_used`.
+their first turns. Duet treats custom `--task-from-cmd` output as plain text,
+including output that contains Claude JSON. The kickoff entry does not change
+loop turn numbers or `turns_used`.
 
 ### Other pairings
 
@@ -749,12 +746,12 @@ worktree gated by `verify_cmd`.
 | `--recipe codex-review` | two Codex sessions: lead reviewer speaks first, partner coder works in a strict worktree, latest committed `HEAD` task, six turns, recap, finding reports, and timeout continuation. No separate kickoff agent; model flags are optional. A lone `--resume-codex` keeps the default task and reviewer-first order. Combining `--resume-codex` with a custom seed, or resuming a Claude lead, starts the partner |
 | `--resume-claude SESSION_ID` | resume an existing Claude conversation as the lead agent. If `--lead/--partner` put Claude elsewhere, duet moves Claude into the lead slot so it can extract the latest message as the seed |
 | `--resume-codex SESSION_ID` | resume Codex as the partner/coder, even if conflicting `--lead/--partner` flags put Codex elsewhere. With an explicit seed, Codex speaks first. Alone with a recipe, retain its default seed: `review` runs its Claude kickoff, while `codex-review` starts its lead reviewer before the resumed coder |
-| `--continue RUN_DIR_OR_ID` | start a new run from a prior run's `state.json`: restore agents/session ids, reuse the saved worktree when available, and send the correct next agent a continuation kickoff. Optionally add one extra instruction with `--task`, `--kickoff`, or `--task-from-cmd` |
+| `--continue RUN_DIR_OR_ID` | start a new run from a prior run's `state.json`. Restore agents and session IDs, reuse the saved worktree when available, and send the next peer a continuation kickoff. Add human guidance with `--task` or `--kickoff`, or add command output with `--task-from-cmd` |
 | `--stop RUN_DIR_OR_ID` | request a graceful stop for one live run. The argument resolves like `--status`. Duet validates the exact supervisor PID and saved process-start identity, then signals only that PID. The active child turn can finish before the run records `force_stop` |
 | `--immediate` | with `--stop`, ask that supervisor to terminate its active child process group and record `force_stop` without waiting for the turn to finish. It does not signal another run or a broad supervisor process group |
 | `--task "…"`, `--task @file`, `--task @-` | task description, used if no resume seed and no kickoff |
 | `--kickoff "…"`, `--kickoff @file`, `--kickoff @-` | explicit first message for the opening speaker: normally the partner, or the lead reviewer for `codex-review` |
-| `--task-from-cmd "CMD"` | after allocating the run and writing initial state/run-info, run `CMD` with `cwd=--cwd` and use stdout as the task. Failure is persisted as `kickoff_error` and exits 1 |
+| `--task-from-cmd "CMD"` | allocate the run, write initial state and run-info, then run `CMD` in `--cwd`. Send stdout as labeled task data when selected as the opening brief or added to a continuation. On failure, record `kickoff_error` and exit 1 |
 | `--lead BACKEND:ROLE` | lead agent spec, default `claude:planner`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `agy`, `zcode` (read-only roles). May use the same backend as `--partner` |
 | `--partner BACKEND:ROLE` | partner agent spec, default `codex:coder`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `agy`, `zcode` (read-only roles). May use the same backend as `--lead` |
 | `--lead-model MODEL` | model name for the declared lead agent. Duet sends it with the selected backend syntax. Claude defaults to the `sonnet` alias when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
@@ -993,9 +990,9 @@ duet --continue runs/<ts> \
 transcript/state. If the old run used worktree mode, the new run reuses that
 worktree path instead of creating a new branch. For runs created before
 worktree metadata was persisted in rolling `state.json`, duet also checks for
-the conventional `<run>/wt/` directory. Use `--task`, `--kickoff`, or
-`--task-from-cmd` only when you want to append fresh human guidance to the
-generated continuation prompt.
+the conventional `<run>/wt/` directory. Use `--task` or `--kickoff` to append
+human guidance to the generated continuation prompt. Use `--task-from-cmd` to
+append labeled command output as task data.
 
 Duet picks the next speaker from loop and forced turns. If no loop turn ran,
 Duet uses the saved opening slot, including lead-first runs of `codex-review`.
@@ -1581,7 +1578,7 @@ duet --continue "$RUN" \
 
 Notes:
 - The argument accepts the same path-or-bare-id forms as `--status`.
-- `--task`, `--kickoff`, and `--task-from-cmd` are optional; if present, they are treated as one extra continuation instruction. Pass at most one.
+- Pass at most one of `--task`, `--kickoff`, and `--task-from-cmd`. The first two supply human guidance. The command supplies task data.
 - Continuation creates a new run directory whose `state.json` includes `continue_from`. Both agents must approve the candidate in the new run.
 - If the old run used worktree mode, duet reuses that worktree. To override which agent owns it, pass `--worktree-for lead` or `--worktree-for partner`.
 - `state.json` is inside the run directory and may have been writable during the original run. `--continue` refuses to replay a saved `verify_cmd`, agent `extra_args`, non-empty `add_dirs`, `danger-full-access`/unknown sandbox, or `bypassPermissions`/unknown permission mode unless you pass `--trust-state` after inspecting that file. Safe saved values (`read-only`/`workspace-write` and `default`/`acceptEdits`/`plan`) still restore normally. Fresh `--verify-cmd`, `--sandbox`, `--permission-mode`, or `--add-dir` values count as explicit user overrides.

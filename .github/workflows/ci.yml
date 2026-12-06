@@ -37,7 +37,7 @@ jobs:
           git config --global user.email "ci@duet.invalid"
           git config --global user.name "duet ci"
       - name: Syntax check (py_compile, stdlib-only)
-        run: python -m py_compile duet.py scripts/check_complexity.py scripts/check_distribution_metadata.py scripts/check_installed_wheel.py scripts/check_reasoning_levels.py
+        run: python -m py_compile duet.py scripts/check_complexity.py scripts/check_distribution_metadata.py scripts/check_installed_wheel.py scripts/check_reasoning_levels.py scripts/check_skill_security.py
       - name: Unit tests
         run: make unit-test
       - name: Reasoning-level mapping check
@@ -55,6 +55,8 @@ jobs:
           python-version: "3.11"
       - name: Source metadata and manifest validation
         run: make distribution-check
+      - name: Skill security check
+        run: make skill-security-check
       - name: Validate and export ChatGPT plugin packages
         run: make chatgpt-plugin chatgpt-plugin-public
       - name: Install build frontend

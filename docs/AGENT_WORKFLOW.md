@@ -22,7 +22,9 @@ committing:
 git switch -c <type>/<short-topic>
 ```
 
-Use Conventional Commits. Before pushing, run the relevant local gates:
+Use Conventional Commits. Run the offline skill scan after every change. Both `make test` and
+`make ci` include it.
+Before pushing, run the relevant local gates:
 
 ```sh
 make ci
@@ -30,6 +32,26 @@ make ci
 make package-check
 make plugin-check  # required when the Claude Code plugin surface changed
 ```
+
+`make ci` and the distribution metadata job also run the offline skill scan.
+Run `make skill-security-check` to scan the working files by itself. To scan the
+staged skill snapshot before each commit, use `make install-skill-security-hook`.
+The installer does not replace an existing hook or a configured `core.hooksPath`.
+Native approval and published audits remain separate from this check.
+
+The offline scanner checks deterministic W007 and W012 patterns plus file,
+symlink, and index safety. W007 flags secret literals and shell, Python, or
+JavaScript credential output. W012 flags remote execution and unreviewed remote catalog or
+configuration endpoints. Review external-instruction boundaries (W011) and prose
+guidance through the `duet-maintenance` skill and hosted audits, not
+natural-language regexes. Findings identify paths, lines, and rules without
+printing source text. The check does not detect every unsafe instruction, test
+credentials or APIs, or guarantee a pass from a remote audit. It scans UTF-8
+files up to 1 MiB in the skill trees. In a Git checkout, the working-tree scan
+skips untracked regular files that match repository `.gitignore` rules. It
+still checks tracked files and rejects symlinks and special files. Outside
+Git, it scans all regular files in the skill trees. Inspect unreadable
+content and symlinks before proceeding.
 
 Then push the branch and open a PR against `main`:
 

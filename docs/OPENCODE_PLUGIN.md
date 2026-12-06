@@ -120,7 +120,7 @@ The recipe enables local `review.md` finding reports. Read them with
 agent assessments, unresolved objections, and executed checks distinct; see
 [FINDINGS.md](FINDINGS.md).
 
-Pass an upstream command (and optional duet flags) as arguments — the first
+Pass an explicitly authorized upstream command (and optional duet flags) as arguments — the first
 quoted token is the shell command duet seeds from, anything after is forwarded
 to duet:
 
@@ -140,6 +140,9 @@ remaining duet flags, so a similarly named option inside the upstream shell
 command cannot change duet topology. This is not based on argument order:
 argparse rejects mutually exclusive flags even when the override is later.
 Custom commands do not pre-add `--recap`, keeping `--no-recap` valid.
+Duet runs the command you select and sends labeled stdout to the peers as task
+data. You authorize any changes to scope, permissions, or follow-up actions.
+See [command inputs](USAGE.md#drive-duet-from-any-tool-any-folder).
 
 The command runs on OpenCode's `build` agent (full tool access) so it can
 shell out to `duet`. Make sure your OpenCode permissions allow the `build`

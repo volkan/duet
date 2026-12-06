@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+After each change, follow the repository's [duet-maintenance skill](.agents/skills/duet-maintenance/SKILL.md).
+
 ## What this project is
 
 **duet** is a single-file Python harness (`duet.py`, stdlib-only, Python 3.9+) that runs two CLI agents — `claude` and `codex` by default, with `gemini`, `copilot`, `opencode`, `agy`, and read-only `zcode` available as additional backends and same-backend pairings supported — in alternating turns until both agents approve the same candidate revision in back-to-back turns, hit `--turns`, time out, or get Ctrl-C'd. With `--on-turn-timeout continue` (the review recipe's default; plain runs default to `stop`) a single loop-turn timeout is not terminal: the timeout block — plus the worktree handoff/diff when the timed-out agent ran in a worktree — becomes that agent's reply and the partner takes the next turn, while two consecutive timeouts, a final-turn timeout, or a Ctrl-C during the timed-out turn still end the run with `reason=timeout` (`_timeout_may_continue` is the pre-call eligibility that also keeps an eligible timeout out of the persisted `finished_reason`; `_continue_after_timeout` re-checks the stop flag after the call so SIGINT beats continuation; seed extraction and forced turns are always terminal on timeout). A timed-out or errored turn does **not** mark the agent as seen — `seen_first_turn` flips only on a successful call, so a retry runs under first-turn rules and the same-cwd codex guards re-validate it. Each agent keeps its own conversation memory across turns: Claude via `--resume <session_id>` parsed from its JSON-wrapped output; Codex via `codex exec resume <uuid>` (UUID parsed out of Codex's stderr by `_parse_codex_session_id`) with a `codex exec resume --last` cwd-keyed fallback for builds that don't print one or for legacy continued runs; Gemini via JSON `session_id` from `gemini -p ... --output-format json` and `gemini --resume <session_id>`; Copilot via JSONL `sessionId` from `copilot -p ... --output-format json` and `copilot --resume=<sessionId>`; OpenCode via the top-level `sessionID` in the JSONL event stream from `opencode run --format json` and `opencode run -s <sessionID>` (the id is stable across turns, so resume is always id-keyed, never cwd-keyed).
@@ -40,13 +42,14 @@ drafts live in `docs/publication/duet-chatgpt/`; never claim that they are URLs.
 
 ```bash
 make install            # symlink duet.py → ~/.local/bin/duet (PREFIX= to override)
-make ci                 # fast local gate: unit + reasoning + smoke + complexity + source metadata
-make test               # unit tests (tests/test_duet.py) + scripts/smoke.sh
+make ci                 # fast local gate including skill security, unit tests and smoke tests
+make test               # skill security scan, unit tests and scripts/smoke.sh
 make unit-test          # only the stdlib unittest suite under tests/
 make smoke-test         # only scripts/smoke.sh dry-run cases
 make complexity         # cyclomatic-complexity/length gate (scripts/check_complexity.py)
 make reasoning-check    # reasoning-effort translation check (scripts/check_reasoning_levels.py)
 make distribution-check # validate pyproject/plugin manifests and source metadata
+make skill-security-check # scan repository skills after every change
 make package-check      # build sdist/wheel and validate packaged metadata
 make plugin-check       # validate the Claude Code plugin manifest with claude
 make chatgpt-plugin-check # validate the separate portable ChatGPT-native plugin
@@ -73,7 +76,8 @@ Six merge gates, in order of granularity. `.github/workflows/ci.yml` runs the ru
 5. `claude plugin validate .` and `claude plugin validate plugins/duet` (run via `make plugin-check`) — validates the Claude Code plugin with the real Claude Code CLI. CI installs the pinned CLI before running this job.
 6. `scripts/check_complexity.py` (run via `make complexity`) — stdlib AST cyclomatic-complexity/length gate (budget: CC ≤ 25, length ≤ 160). duet is single-file, so the only defense against sprawl is keeping individual functions small; this fails CI if any function exceeds budget. Before adding branches to a function, run `python3 scripts/check_complexity.py --top 10` to see headroom — several functions (e.g. `build_continue_config`) sit at or near CC 25, so one inline `if` can trip the gate.
 
-`make ci` also runs `chatgpt-plugin-check`. The unit suite includes native
+`make ci` also runs `skill-security-check` and `chatgpt-plugin-check`. The distribution
+job runs the same skill security check on pull requests. The unit suite includes native
 ChatGPT control-plane tests and a subprocess smoke, without model calls.
 The distribution CI job builds and inspects both ChatGPT ZIP variants. These
 checks do not replace a real native-peer loop in the ChatGPT Work host.
@@ -91,8 +95,8 @@ in `docs/AGENT_WORKFLOW.md`.
 **Broken code must never reach `main` or PyPI. Run tests proportional to what a
 change touches — and always against this repo's code, never an installed copy.**
 
-1. **Minimum, every change:** `make ci` must be green (unit + reasoning + smoke
-   + complexity + distribution). It is the hard floor, not optional.
+1. **Minimum, every change:** `make ci` must be green. It includes the skill scan, unit tests,
+   reasoning, smoke, complexity, distribution and ChatGPT plugin checks.
 2. **Risk-scaled:** anything that affects the live loop — a backend adapter /
    `call_*` helper, session-resume, convergence detection, worktree, or the
    force prompt — also needs a **real `make loop-test` for the affected
@@ -134,7 +138,12 @@ The full how-to and the per-change matrix live in `docs/USAGE.md`
 `run_duet()` is the loop. `_prepare_run` owns allocation, initial phase state, atomic run-info publication, the ZCode launch check, worktree setup, and deferred kickoff before handing control to it. `_execute_turn`, `_derive_seed_or_failure`, `_dry_run_recap_state`, and `ask_force` own later phases; every payload still comes from `_build_run_state`. `build_run_status` builds the secret-minimized status schema and both human/JSON renderers consume it. `main()` delegates validation/config construction to named helpers. Keep this decomposition: the complexity gate fails when branch-heavy setup/status logic is inlined into `run_duet` or `main`.
 
 `run_duet` and `ask_force` use `_handoff_message` for automatic and human-requested turns.
-The opener receives the selected seed. A later speaker gets the original brief with the latest
+The opener receives the selected seed. When it comes from a command, label its stdout
+as task data for the opener and for the other fresh peer. A fresh `--task-from-cmd`
+run also records the labeled command-output block in the initial `transcript.md` seed
+entry, while `state["task"]` keeps the raw output. On continuation, distinguish
+appended command output from a user's `--task` or `--kickoff` instruction.
+A later speaker gets the original brief with the latest
 handoff on its first fresh turn. `seen_first_turn` covers resumed sessions and successful turns.
 `_original_brief` excludes continuation prompts and messages extracted from a previous session.
 
