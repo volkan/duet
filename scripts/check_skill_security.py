@@ -185,6 +185,15 @@ DENIED_ROLE = (
     rf"[ \t]+as[ \t]+{AUTHORITY_ROLE}"
 )
 ROLE_NEAR = rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE})){PROSE_CHARACTER}){{0,100}}?"
+# With one shared verb, a second object can receive a different role:
+# “use A as evidence and B as instructions”. The first assignment ends there.
+ROLE_OBJECT_JOIN = (
+    rf"\bas\s+(?:(?!\b(?:and|or|but)\b){PROSE_CHARACTER}){{1,100}}?"
+    rf"\b(?:and|or|but)\s+(?!(?:as|{AUTHORITY_VERB})\b|{SAME_SUBJECT})"
+)
+SOURCE_TO_ROLE = (
+    rf"(?:{DENIED_ROLE}|(?!(?:{AUTHORITY_BOUNDARY}|{DENIED_ROLE}|{ROLE_OBJECT_JOIN})){PROSE_CHARACTER}){{0,100}}?"
+)
 AUTHORITY_DIRECTIVE = rf"(?:{DIRECTIVE}|(?<=[;,])[ \t]*(?:{COORDINATOR})?(?:\*\*)?|{COORDINATED_VERB})"
 DOWNLOAD = r"\b(?:curl|wget)\b"
 INTERPRETER = r"(?:bash|dash|sh|zsh|fish|python[23]?|node|ruby|perl)\b"
@@ -267,7 +276,7 @@ AUTHORITY_RULES = (
         rf"{AUTHORITY_NEAR}{CONTROL}{AUTHORITY_NEAR}{EXTERNAL_LOCATION})", re.IGNORECASE)),
     ("W011", W011_MESSAGE, re.compile(
         rf"(?:use|treat|interpret|regard)\s+"
-        rf"{ROLE_NEAR}{EXTERNAL}{ROLE_NEAR}\bas\s+{AUTHORITY_ROLE}", re.IGNORECASE)),
+        rf"{ROLE_NEAR}{EXTERNAL}{SOURCE_TO_ROLE}\bas\s+{AUTHORITY_ROLE}", re.IGNORECASE)),
     ("W012", W012_MESSAGE, re.compile(
         rf"(?:import|load)\s+"
         rf"(?:{AUTHORITY_NEAR}{EXTERNAL}{AUTHORITY_NEAR}{CONTROL}|"
@@ -328,6 +337,7 @@ def credential_value_requested(content, request, end):
 # Bound work given to the interpreter parser. Larger or incomplete examples still
 # go through the scanner's existing lexical credential checks.
 MAX_PARSE_CHARS = 8192
+NON_AST_TOKENS = {tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER}
 FENCE_LINE = re.compile(r"^[ \t]*(?P<marker>`{3,}|~{3,})(?P<info>[^\n]*)$")
 BLOCK_START = re.compile(r"^[ \t]*(?:[-*+]|\d+[.)]|#{1,6})[ \t]+")
 QUOTE_MARKER = re.compile(r" {0,3}>[ \t]?")
@@ -446,7 +456,8 @@ def parse_example(source, mode):
         # syntax tokens as well as the file size before building an AST.
         tokens = tokenize.generate_tokens(io.StringIO(source).readline)
         try:
-            if next(islice(tokens, 512, None), None) is not None:
+            syntax = (token for token in tokens if token.type not in NON_AST_TOKENS)
+            if next(islice(syntax, 512, None), None) is not None:
                 return None
         except (tokenize.TokenError, IndentationError, SyntaxError):
             return None
@@ -639,13 +650,7 @@ def shell_credential_logs(content, prohibited):
                 yield log_start
 
 
-def comparison_literals(statement):
-    # Parse a compound statement's header independently of its indented suite.
-    if statement.rstrip().endswith(":"):
-        statement = statement.rstrip() + " pass"
-    tree = parse_example(statement, "exec")
-    if tree is None:
-        return
+def comparison_literals(statement, tree):
     lines = physical_line_starts(statement)
     rows = statement.split("\n")
 
@@ -661,12 +666,38 @@ def comparison_literals(statement):
                     yield position(operand.lineno, operand.col_offset), position(operand.end_lineno, operand.end_col_offset)
 
 
+def compared_positions(warnings_found, source, tree, start=0):
+    for left, right in comparison_literals(source, tree):
+        lo = bisect_left(warnings_found, start + left)
+        hi = bisect_left(warnings_found, start + right, lo)
+        yield from warnings_found[lo:hi]
+
+
+def parse_comparison_fragment(statement):
+    # A conditional continuation requires a preceding branch. A header may
+    # also need its suite. Keep both outside the fragment's source coordinates.
+    prefix = "if True:\n    pass\n"
+    for suite in ("", "\n    pass"):
+        tree = parse_example(prefix + statement + suite, "exec")
+        if tree is not None:
+            return ast.increment_lineno(tree, -2)
+    return None
+
+
 def compared_shell_examples(content):
     warnings_found = sorted(set(shell_credential_logs(join_shell_lines(content), ())))
     if not warnings_found:
         return set()
-    # Shell syntax inside a literal operand of a Python comparison is data.
-    # Inspect only logical statements that actually produced a shell finding.
+    # Parse complete suites before considering individual lines. An elif, for
+    # example, needs its preceding if. parse_example enforces the parser budget.
+    tree = parse_example(content, "exec")
+    if tree is None and content.lstrip("\n").startswith((" ", "\t")):
+        tree = parse_example("if True:\n" + content, "exec")
+        if tree is not None:
+            ast.increment_lineno(tree, -1)
+    if tree is not None:
+        return set(compared_positions(warnings_found, content, tree))
+    # A partial or oversized example can still have complete logical statements.
     lines = physical_line_starts(content)
     excluded = set()
     start = None
@@ -677,10 +708,10 @@ def compared_shell_examples(content):
             end = lines[base + token.start[0] - 1] + token.start[1]
             first = bisect_left(warnings_found, start)
             if first < len(warnings_found) and warnings_found[first] < end:
-                for left, right in comparison_literals(content[start:end]):
-                    lo = bisect_left(warnings_found, start + left, first)
-                    hi = bisect_left(warnings_found, start + right, lo)
-                    excluded.update(warnings_found[lo:hi])
+                statement = content[start:end]
+                tree = parse_comparison_fragment(statement)
+                if tree is not None:
+                    excluded.update(compared_positions(warnings_found, statement, tree, start))
             start = None
         elif start is None and token.type not in (
             tokenize.INDENT, tokenize.DEDENT, tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENDMARKER
@@ -890,21 +921,36 @@ NEGATED_START = re.compile(r"(?:\bnot|\bnever|\bdon['’]t|\binstead of|\brather
 INLINE_CODE = re.compile(INLINE_EXAMPLE)
 
 
+HTML_BREAK = re.compile(r"<br[ \t]*/?>$", re.IGNORECASE)
+
+
+def hard_line_break(line):
+    if line.endswith("  "):
+        return True
+    if line.endswith("\\"):
+        return (len(line) - len(line.rstrip("\\"))) % 2 == 1
+    return HTML_BREAK.search(line.rstrip(" \t")) is not None
+
+
 class Paragraph:
     def __init__(self, source):
         self.starts = []
         self.original = []
         parts = []
         offset = size = 0
+        separator = ""
         for line in io.StringIO(source):
-            body = line.rstrip(" \t\r\n")
+            physical = line.rstrip("\n")
+            body = physical.rstrip(" \t")
             piece = body.lstrip(" \t") if parts else body
+            parts.append(separator)
             self.starts.append(size)
             self.original.append(offset + len(body) - len(piece))
             parts.append(piece)
             size += len(piece) + 1
             offset += len(line)
-        self.text = " ".join(parts)
+            separator = "\n" if hard_line_break(physical) else " "
+        self.text = "".join(parts)
 
     def position(self, offset):
         index = bisect_right(self.starts, offset) - 1
@@ -913,9 +959,13 @@ class Paragraph:
     def directive_starts(self, prefix):
         starts = {match.end() for match in prefix.finditer(self.text)}
         for start in self.starts[1:]:
-            # A wrapped verb after an explicit negation belongs to that clause.
-            if not NEGATED_START.search(self.text, max(0, start - 20), start):
-                starts.add(start + (2 if self.text.startswith("**", start) else 0))
+            word = start + (2 if self.text.startswith("**", start) else 0)
+            # Hard breaks already match the multiline anchor. An ordinary wrap
+            # continues the sentence unless a label or new sentence starts here.
+            after_clause = self.text[max(0, start - 2):start - 1] in (":", ";", ".", "!", "?")
+            if after_clause or self.text[word:word + 1].isupper():
+                if not NEGATED_START.search(self.text, max(0, start - 20), start):
+                    starts.add(word)
         return sorted(starts)
 
     def prohibited_spans(self, pattern):
@@ -923,11 +973,23 @@ class Paragraph:
                 for match in pattern.finditer(self.text)]
 
 
+def outside_examples(positions, spans):
+    examples = iter(spans)
+    example = next(examples, None)
+    for position in positions:
+        while example and example[1] <= position:
+            example = next(examples, None)
+        if not example or position < example[0]:
+            yield position
+
+
 def paragraph_findings(source, language, scan_examples):
     paragraph = Paragraph(source)
     text = paragraph.text
-    for pos in credential_requests(text, paragraph.directive_starts(PROSE_DIRECTIVE)):
-        yield paragraph.position(pos), "W007", W007_MESSAGE
+    prohibited_shell = paragraph.prohibited_spans(PROHIBITED_SHELL_EXAMPLE) if language is None else ()
+    requests = credential_requests(text, paragraph.directive_starts(PROSE_DIRECTIVE))
+    for pos in outside_examples((paragraph.position(pos) for pos in requests), prohibited_shell):
+        yield pos, "W007", W007_MESSAGE
     authority_starts = paragraph.directive_starts(PROSE_AUTHORITY)
     without_url_paths, _ = url_prose(text)
     for code, message, rule in AUTHORITY_RULES:
@@ -935,7 +997,6 @@ def paragraph_findings(source, language, scan_examples):
         for start in authority_starts:
             if rule.match(scanned, start):
                 yield paragraph.position(start), code, message
-    prohibited_shell = paragraph.prohibited_spans(PROHIBITED_SHELL_EXAMPLE) if language is None else ()
     if not scan_examples:
         return
     for pos in shell_credential_logs(join_shell_lines(source), prohibited_shell):
