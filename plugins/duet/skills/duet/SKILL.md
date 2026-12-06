@@ -290,11 +290,11 @@ Never copy `state.json` wholesale into chat or automation. The status schema is
 the curated interface and excludes prompts, shell commands, credentials, and
 backend extra arguments.
 
-Claude, Gemini, and Copilot peers receive access to the other peer's worktree
-when it is outside their cwd. Fresh calls, resumed calls, and `--continue`
+Claude, Gemini, Antigravity, and Copilot peers receive access to the other peer's
+worktree when it is outside their cwd. Fresh calls, resumed calls, and `--continue`
 derive this access without changing saved `add_dirs`. Added roots can permit
-writes; Claude `acceptEdits` allows edits there. Use `--permission-mode plan`
-when a Claude peer must not edit.
+writes; Claude `acceptEdits` and Antigravity's regular profile allow edits there.
+Use `--permission-mode plan` when a Claude or Antigravity peer must not edit.
 
 OpenCode v2 worktree peers use independent clones, including when the source
 `--cwd` is a subdirectory or linked worktree. The peer starts at the clone
@@ -436,6 +436,27 @@ checks, use the regular profile and make sure Antigravity permits the
 required commands. Use `--continue` with the original plan setting and
 the local receipt Duet created for that conversation. Start a fresh run
 if the receipt is missing or the user requests a different plan setting.
+
+In headless mode (`agy 1.5.25`), `read_file` allows normal files inside
+`--cwd`, explicit `--add-dir` roots (plus the other peer's worktree, which
+Duet derives automatically), and `$TMPDIR` (on macOS `/tmp` is outside
+`$TMPDIR`). Symlinks resolving outside allowed roots and protected paths
+(such as `.env*` and `.git/*`) are auto-denied; accounts without `auto`
+mode also enforce this workspace scope outside `plan` mode. Put approved
+short external context (diffs, notes, excerpts — never secrets) directly in
+`--task @FILE` instead of telling Antigravity to read outside `--cwd`. Pass
+`--add-dir <DIR>` only for narrow external directories authorized for all
+receiving peers (it is a shared run option where regular-profile peers may
+write, and `--continue` guards saved `add_dirs`).
+
+When Antigravity denies any action in headless mode, Duet ends the turn
+with `agent_error` without adopting a new session, recording a receipt, or
+accepting partial output. Inspect `[duet] AGENT ERROR` in
+`artifacts.transcript` (and its stderr log), report the interrupted turn,
+and never silently widen `--add-dir` or change `--permission-mode`. Ask the
+user first whether to relaunch with a narrow `--add-dir <DIR>` or inline a
+safe excerpt in `--task @FILE`; for `.git/*` paths, pass `git` command
+output (`git show` or `git diff`) instead.
 
 ## Model selection
 

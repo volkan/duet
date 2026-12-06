@@ -2715,6 +2715,27 @@ _TOOL_DENIAL_NAME_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
 TOOL_DENIAL_MAX_NAMES = 8
 TOOL_DENIAL_OTHER = "other"
 TOOL_DENIAL_MAX_COUNT = 10**9
+_AGY_KNOWN_DENIAL_ACTIONS = frozenset({
+    "read_file", "write_file", "command", "read_url",
+    "execute_url", "mcp", "edit_file", "run_command",
+})
+
+
+def _count_tool_denial(counts: dict[str, int], name: object,
+                       *, allowed: Optional[frozenset[str]] = None) -> None:
+    valid = (isinstance(name, str)
+             and (name in allowed if allowed is not None
+                  else bool(_TOOL_DENIAL_NAME_RE.fullmatch(name))))
+    key = name if valid else TOOL_DENIAL_OTHER
+    if (key != TOOL_DENIAL_OTHER and key not in counts
+            and len(counts.keys() - {TOOL_DENIAL_OTHER}) >= TOOL_DENIAL_MAX_NAMES):
+        key = TOOL_DENIAL_OTHER
+    counts[key] = counts.get(key, 0) + 1
+
+
+def _format_tool_denial_counts(denials: dict[str, int]) -> str:
+    ordered = sorted(denials.items(), key=lambda item: (-item[1], item[0]))
+    return ", ".join(f"{name}×{count}" for name, count in ordered)
 
 
 def parse_claude_tool_denials(payload: object) -> Optional[dict[str, int]]:
@@ -2724,13 +2745,26 @@ def parse_claude_tool_denials(payload: object) -> Optional[dict[str, int]]:
         return None
     counts: dict[str, int] = {}
     for item in raw:
-        name = item.get("tool_name") if isinstance(item, dict) else None
-        if not isinstance(name, str) or not _TOOL_DENIAL_NAME_RE.fullmatch(name):
-            name = TOOL_DENIAL_OTHER
-        elif (name not in counts
-              and len(counts.keys() - {TOOL_DENIAL_OTHER}) >= TOOL_DENIAL_MAX_NAMES):
-            name = TOOL_DENIAL_OTHER
-        counts[name] = counts.get(name, 0) + 1
+        _count_tool_denial(counts, item.get("tool_name") if isinstance(item, dict) else None)
+    return counts
+
+
+def parse_agy_tool_denials(payload: object) -> Optional[dict[str, int]]:
+    """Reduce Antigravity's `denied_actions` to bounded known-action counts."""
+    if not isinstance(payload, dict):
+        return None
+    raw = payload.get("denied_actions")
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("Antigravity JSON result has invalid denied_actions")
+    counts: dict[str, int] = {}
+    for item in raw:
+        _count_tool_denial(
+            counts,
+            item.get("action") if isinstance(item, dict) else None,
+            allowed=_AGY_KNOWN_DENIAL_ACTIONS,
+        )
     return counts
 
 
@@ -2762,8 +2796,7 @@ def format_tool_denial_note(agent_name: str, denials: Optional[dict]) -> Optiona
     total = tool_denial_total(denials)
     if not total:
         return None
-    ordered = sorted(denials.items(), key=lambda item: (-item[1], item[0]))
-    detail = ", ".join(f"{name}×{count}" for name, count in ordered)
+    detail = _format_tool_denial_counts(denials)
     return (f"[duet] note: {agent_name} was denied {total} tool call(s) this "
             f"turn ({detail}). Checks that needed them did not run; treat "
             "dependent claims as unverified.")
@@ -3723,7 +3756,23 @@ def _read_agy_result(stdout: str, profile_name: str) -> tuple[dict, object]:
     return result, model
 
 
-def _parse_agy_turn(result: dict, expected_id: Optional[str]) -> tuple[str, str]:
+def _agy_tool_denial_error(denials: dict[str, int]) -> str:
+    detail = _format_tool_denial_counts(denials)
+    hints = []
+    if "read_file" in denials:
+        hints.append(
+            "Pass --add-dir DIR for an approved external directory, or include "
+            "a short excerpt in --task @FILE; protected files (such as .env* or "
+            ".git/*) can still be denied."
+        )
+    if any(name != "read_file" for name in denials):
+        hints.append("Permit the required actions in Antigravity before launch.")
+    return f"Antigravity stopped after permission denials ({detail}). {' '.join(hints)}"
+
+
+def _parse_agy_turn(
+    result: dict, expected_id: Optional[str],
+) -> tuple[str, str, Optional[dict[str, int]]]:
     if result.get("status") != "SUCCESS" or result.get("error"):
         error = result.get("error")
         detail = f": {_error_summary(error, '')}" if isinstance(error, str) and error else ""
@@ -3733,10 +3782,13 @@ def _parse_agy_turn(result: dict, expected_id: Optional[str]) -> tuple[str, str]
         raise ValueError("Antigravity JSON result has no valid conversation_id")
     if expected_id is not None and conversation != _agy_conversation_id(expected_id):
         raise ValueError("Antigravity changed its pinned conversation_id")
+    denials = parse_agy_tool_denials(result)
+    if denials:
+        raise ValueError(_agy_tool_denial_error(denials))
     response = result.get("response")
     if not isinstance(response, str) or not response.strip():
         raise ValueError("Antigravity JSON result has no assistant response")
-    return response, conversation
+    return response, conversation, denials
 
 
 def _agy_dry_reply(agent: Agent, message: str, reasoning: Optional[str]) -> tuple[str, str]:
@@ -3806,9 +3858,10 @@ def _run_agy_peer(agent: Agent, system_prompt: str, message: str, cfg: DuetConfi
         reason = FINISHED_TIMEOUT if rc == 124 else FINISHED_AGENT_ERROR
         raise AgentRunError(reason, _agent_exit_error("agy", rc, out, err))
     result, model = _read_agy_result(out, name)
-    response, session = _parse_agy_turn(result, agent.session_id)
+    response, session, denials = _parse_agy_turn(result, agent.session_id)
     if receipt_directory is not None:
         _agy_record_receipt(receipt_directory, session, name, plan)
+    agent.last_tool_denials = denials
     _metrics_record_raw_output(agent, out)
     _metrics_record_agy_metadata(agent, model, result)
     return response, session

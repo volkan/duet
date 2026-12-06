@@ -423,7 +423,7 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
 - **`--add-dir` is required for any path outside cwd.** Without it Claude silently refuses paths outside `cwd` with a generic permission error. YAML key `add_dirs:` (list); CLI flag `--add-dir` is repeatable. Pre-supply `add_dirs: [..]` (or repeat `--add-dir`) whenever the task writes paths above `cwd`. Duet adds the other agent's worktree path itself when it lies outside this agent's cwd (`_agent_add_dirs`); do not persist it in `add_dirs`.
 - **The message goes on standard input.** Claude Code parses a positional prompt that starts with `-` as an option and exits 1, so `call_claude` passes the message through `stdin`, never in the command list. Duet passes system prompts over 64 KiB using a private temporary file and `--append-system-prompt-file`.
 - **`--effort` is the authoritative reasoning control;** the high/xhigh/max prompt prefixes are belt-and-braces.
-- **Tool denials are silent unless duet surfaces them.** `claude -p` under `acceptEdits` can deny tools such as Bash and still exit 0. `call_claude` reduces the JSON `permission_denials` list to bounded tool-name counts (`parse_claude_tool_denials`: safe names only, at most `TOOL_DENIAL_MAX_NAMES`, the rest under `other`) on `agent.last_tool_denials`, which `call_agent` resets each call. It never keeps `tool_input`, which can hold commands and secrets. A missing field (older CLIs) is `None`, meaning unknown; other backends always stay unknown. Successful loop and forced turns store `history[].tool_denials`; so does a successful recipe review kickoff (`_parse_review_kickoff_output`); failed turns and seed extraction store nothing. Denials only warn: they never block convergence.
+- **Tool denials are silent unless duet surfaces them.** `claude -p` under `acceptEdits` can deny tools such as Bash and still exit 0. `call_claude` reduces the JSON `permission_denials` list to bounded tool-name counts (`parse_claude_tool_denials`: safe names only, at most `TOOL_DENIAL_MAX_NAMES`, the rest under `other`) on `agent.last_tool_denials`, which `call_agent` resets each call. It never keeps `tool_input`, which can hold commands and secrets. A missing field (older CLIs) is `None`, meaning unknown; other backends stay unknown except Antigravity's explicit `denied_actions: []` (see below). Successful loop and forced turns store `history[].tool_denials`; so does a successful recipe review kickoff (`_parse_review_kickoff_output`); failed turns and seed extraction store nothing. Claude denials only warn: they never block convergence.
 
 ## Gemini-specific quirks
 
@@ -454,6 +454,15 @@ receipt in `~/.duet/agy-sessions/` before native resume. Create the receipt only
 after a successful fresh native turn. Dry runs skip this store.
 `init.tools` lists the CLI's broader tool inventory. Use
 `scripts/check_agy_tools.py` to verify the tools sent to the model.
+Plan mode keeps `--mode plan` alongside `_AGY_READ_TOOLS` so workspace
+scoping does not depend on account `auto` mode. In `_parse_agy_turn`,
+`parse_agy_tool_denials` inspects only terminal `result.denied_actions[].action`
+against `_AGY_KNOWN_DENIAL_ACTIONS` (mapping unknown, malformed, or
+filename-shaped values to `other`, ignoring `display_name` and `step_update`
+paths, and failing closed on non-list non-`None` shapes). Any nonempty denial
+list fails the turn with `agent_error` before accepting text, adopting a
+session, writing a receipt, or checking convergence; absent/`None` stays
+unknown (`None`) and explicit `[]` records `{}` (`0`) on completed turns.
 See [Antigravity peers](docs/USAGE.md#antigravity-peers) for setup.
 
 ## ZCode-specific quirks

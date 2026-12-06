@@ -29,15 +29,17 @@ def native_result(**overrides):
     return 0, result, ""
 
 
-def native_stream(profile_name, result, model=None):
-    return "\n".join(json.dumps(event) for event in (
-        {"event": "init", "init": {"agent": profile_name, "model": model}},
-        {"event": "step_update", "step_update": {"text_delta": "ignored trace"}},
-        {"event": "result", "result": result},
-    ))
+def native_stream(profile_name, result, model=None, step_updates=()):
+    events = [{"event": "init", "init": {"agent": profile_name, "model": model}}]
+    if step_updates:
+        events.extend({"event": "step_update", "step_update": update} for update in step_updates)
+    else:
+        events.append({"event": "step_update", "step_update": {"text_delta": "ignored trace"}})
+    events.append({"event": "result", "result": result})
+    return "\n".join(json.dumps(event) for event in events)
 
 
-def mock_native_run(result, *, version="1.5.24", model=None, on_prompt=None):
+def mock_native_run(result, *, version="1.5.24", model=None, step_updates=(), on_prompt=None):
     def run(command, **kwargs):
         if command == ["agy", "--version"]:
             return 0, version, ""
@@ -48,7 +50,7 @@ def mock_native_run(result, *, version="1.5.24", model=None, on_prompt=None):
         rc, output, stderr = result
         if isinstance(output, dict):
             profile_name = command[command.index("--agent") + 1]
-            output = native_stream(profile_name, output, model)
+            output = native_stream(profile_name, output, model, step_updates=step_updates)
         return rc, output, stderr
 
     return mock.patch.object(duet, "_run", side_effect=run)
@@ -381,6 +383,209 @@ class AgyBackendTests(unittest.TestCase):
         self.assertEqual(first_turn["usage"], {"input_tokens": 50})
         self.assertEqual(resumed["usage"], {"input_tokens": 129, "output_tokens": 10,
                                             "reasoning_tokens": 2})
+
+    def test_parse_agy_tool_denials_counts_known_actions_and_sanitizes_unknowns(self):
+        self.assertIsNone(duet.parse_agy_tool_denials({}))
+        self.assertIsNone(duet.parse_agy_tool_denials({"denied_actions": None}))
+        self.assertIsNone(duet.parse_agy_tool_denials("not-a-dict"))
+        self.assertEqual(duet.parse_agy_tool_denials({"denied_actions": []}), {})
+        entries = [
+            {"action": "read_file", "display_name": "ReadFile"},
+            {"action": "read_file", "display_name": "ReadFile"},
+            {"action": "write_file", "display_name": "Edit"},
+            {"action": "command", "display_name": "Bash"},
+            {"action": "read_url", "display_name": "ReadUrl"},
+            {"action": "execute_url", "display_name": "ExecUrl"},
+            {"action": "mcp", "display_name": "Mcp"},
+            {"action": "edit_file", "display_name": "EditFile"},
+            {"action": "run_command", "display_name": "RunCommand"},
+            {"action": "private-marker.txt", "display_name": "ReadFile"},
+            {"action": "ToolExtra", "display_name": "ReadFile"},
+            {"display_name": "ReadFile"},
+            {"action": 7},
+            "read_file",
+            None,
+        ]
+        denials = duet.parse_agy_tool_denials({"denied_actions": entries})
+        self.assertEqual(denials, {
+            "read_file": 2, "write_file": 1, "command": 1, "read_url": 1,
+            "execute_url": 1, "mcp": 1, "edit_file": 1, "run_command": 1,
+            duet.TOOL_DENIAL_OTHER: 6,
+        })
+        self.assertNotIn("private-marker.txt", denials)
+        self.assertNotIn("ReadFile", denials)
+        self.assertEqual(
+            duet.parse_agy_tool_denials({"denied_actions": [{"action": "read_file"}] * 10000}),
+            {"read_file": 10000},
+        )
+        for bad in ("read_file", {}, True, 123):
+            with self.subTest(bad=bad):
+                with self.assertRaisesRegex(ValueError, "invalid denied_actions"):
+                    duet.parse_agy_tool_denials({"denied_actions": bad})
+
+    def test_denied_actions_empty_response_fails_with_actionable_error(self):
+        cases = (
+            (
+                [{"action": "read_file", "display_name": "ReadFile"}],
+                ("read_file×1", "--add-dir", "--task @FILE", ".env*", ".git/*"),
+                ("Permit the required actions", "ReadFile"),
+            ),
+            (
+                [{"action": "command", "display_name": "Bash"}],
+                ("command×1", "Permit the required actions in Antigravity before launch."),
+                ("--add-dir", "Bash"),
+            ),
+            (
+                [{"action": "read_file", "display_name": "ReadFile"},
+                 {"action": "command", "display_name": "Bash"}],
+                ("command×1, read_file×1", "--add-dir", "--task @FILE",
+                 "Permit the required actions in Antigravity before launch."),
+                ("ReadFile", "Bash"),
+            ),
+            (
+                [{"action": "private-marker.txt", "display_name": "ReadFile"}],
+                ("other×1", "Permit the required actions in Antigravity before launch."),
+                ("private-marker.txt", "ReadFile"),
+            ),
+        )
+        for actions, expected, forbidden in cases:
+            with self.subTest(actions=actions), mock_native_run(
+                native_result(response="", denied_actions=actions)
+            ):
+                with self.assertRaises(duet.AgentRunError) as raised:
+                    self.call()
+                message = str(raised.exception)
+                self.assertEqual(raised.exception.finished_reason, duet.FINISHED_AGENT_ERROR)
+                for fragment in expected:
+                    self.assertIn(fragment, message)
+                for fragment in forbidden:
+                    self.assertNotIn(fragment, message)
+                self.assertIsNone(self.agent.session_id)
+                self.assertIsNone(self.agent.last_tool_denials)
+                self.assertFalse((self.receipts / f"{CONVERSATION}.json").exists())
+
+    def test_denied_actions_invalid_type_and_resume_behavior(self):
+        for bad in ("read_file", {}, True):
+            with self.subTest(bad=bad), mock_native_run(native_result(denied_actions=bad)):
+                with self.assertRaisesRegex(duet.AgentRunError, "invalid denied_actions") as raised:
+                    self.call()
+                self.assertEqual(raised.exception.finished_reason, duet.FINISHED_AGENT_ERROR)
+                self.assertIsNone(self.agent.session_id)
+                self.assertFalse((self.receipts / f"{CONVERSATION}.json").exists())
+
+        with mock_native_run(native_result(denied_actions=[])):
+            self.assertEqual(self.call(), "peer reply\n")
+        self.assertEqual(self.agent.last_tool_denials, {})
+        self.assertEqual(self.agent.session_id, CONVERSATION)
+
+        with mock_native_run(native_result(
+            conversation_id=OTHER_CONVERSATION,
+            denied_actions=[{"action": "read_file", "display_name": "ReadFile"}],
+        )):
+            with self.assertRaisesRegex(duet.AgentRunError, "changed its pinned conversation_id"):
+                self.call(first_turn=False)
+
+        with mock_native_run(native_result(
+            response="partial reply",
+            denied_actions=[{"action": "read_file", "display_name": "ReadFile"}],
+        )):
+            with self.assertRaisesRegex(duet.AgentRunError, "permission denials \\(read_file×1\\)"):
+                self.call(first_turn=False)
+        self.assertEqual(self.agent.session_id, CONVERSATION)
+        self.assertIsNone(self.agent.last_tool_denials)
+
+    def test_run_duet_partial_approval_with_denied_actions_fails_closed_without_leaking_path(self):
+        approval = (
+            "Looks good.\n"
+            "LGTM rationale: verified with synthetic test.\n"
+            f"{duet.DEFAULT_SENTINEL}\n"
+        )
+        private_step = {
+            "state": "ERROR",
+            "tool_name": "read_file",
+            "tool_info": {
+                "parameters": {"Path": "/case/private-marker"},
+                "error": {"message": 'permission check failed for read_file "/case/private-marker"'},
+            },
+        }
+        cases = (
+            [{"action": "read_file", "display_name": "ReadFile"},
+             {"action": "private-marker.txt", "display_name": "ReadFile"}],
+            [{"action": "read_file", "display_name": "ReadFile"}] * 10000,
+        )
+        for index, denied_actions in enumerate(cases):
+            with self.subTest(index=index):
+                self.agent = duet.Agent(name="agy-reviewer", backend="agy", role="reviewer")
+                self.cfg = duet.DuetConfig(
+                    cwd=self.cwd,
+                    runs_dir=self.cwd / f"runs-denied-{index}",
+                    task="Review the checkout",
+                    agents=[self.other, self.agent],
+                    permission_mode="plan",
+                    max_turns=2,
+                    metrics_enabled=False,
+                )
+                with mock_native_run(
+                    native_result(response=approval, denied_actions=denied_actions),
+                    step_updates=(private_step,),
+                ), mock.patch.object(duet.signal, "signal"), \
+                        mock.patch.object(duet.sys.stdin, "isatty", return_value=False), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    state = duet.run_duet(self.cfg)
+                run_dir = pathlib.Path(state["transcript_path"]).parent
+                state_text = (run_dir / "state.json").read_text(encoding="utf-8")
+                transcript_text = pathlib.Path(state["transcript_path"]).read_text(encoding="utf-8")
+                status = duet.build_run_status(run_dir)
+                self.assertEqual(state["finished_reason"], duet.FINISHED_AGENT_ERROR)
+                self.assertEqual(len(state["history"]), 1)
+                self.assertNotIn("approval_revision", state["history"][0])
+                self.assertNotIn("tool_denials", state["history"][0])
+                self.assertIsNone(status["tool_denials"])
+                self.assertIsNone(self.agent.session_id)
+                self.assertFalse((self.receipts / f"{CONVERSATION}.json").exists())
+                self.assertIn("[duet] AGENT ERROR", transcript_text)
+                self.assertIn("--add-dir", transcript_text)
+                self.assertIn("--task @FILE", transcript_text)
+                self.assertNotIn("private-marker", state_text)
+                self.assertNotIn("private-marker", transcript_text)
+                self.assertNotIn("private-marker", json.dumps(status))
+
+    def test_run_duet_records_absent_vs_empty_denied_actions_cleanly(self):
+        for label, overrides, expect_key, expect_status in (
+            ("absent", {}, False, None),
+            ("null", {"denied_actions": None}, False, None),
+            ("empty", {"denied_actions": []}, True, 0),
+        ):
+            with self.subTest(label=label):
+                receipt = self.receipts / f"{CONVERSATION}.json"
+                if receipt.exists():
+                    receipt.chmod(0o600)
+                    receipt.unlink()
+                self.agent = duet.Agent(name="agy-reviewer", backend="agy", role="reviewer")
+                self.cfg = duet.DuetConfig(
+                    cwd=self.cwd,
+                    runs_dir=self.cwd / f"runs-clean-{label}",
+                    task="Review the checkout",
+                    agents=[self.other, self.agent],
+                    permission_mode="plan",
+                    max_turns=1,
+                    metrics_enabled=False,
+                )
+                with mock_native_run(native_result(**overrides)), \
+                        mock.patch.object(duet.signal, "signal"), \
+                        mock.patch.object(duet.sys.stdin, "isatty", return_value=False), \
+                        contextlib.redirect_stdout(io.StringIO()), \
+                        contextlib.redirect_stderr(io.StringIO()):
+                    state = duet.run_duet(self.cfg)
+                run_dir = pathlib.Path(state["transcript_path"]).parent
+                status = duet.build_run_status(run_dir)
+                self.assertEqual(state["finished_reason"], duet.FINISHED_MAX_TURNS)
+                if expect_key:
+                    self.assertEqual(state["history"][0]["tool_denials"], {})
+                else:
+                    self.assertNotIn("tool_denials", state["history"][0])
+                self.assertEqual(status["tool_denials"], expect_status)
 
 
 if __name__ == "__main__":

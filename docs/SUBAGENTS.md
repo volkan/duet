@@ -27,9 +27,11 @@ profile name and checks the conversation UUID and plan setting against a
 private local receipt under `~/.duet/agy-sessions/`. Duet records each receipt
 once after a successful fresh native turn. Missing or mismatched receipts
 block resume, including with `--trust-state`. Dry runs create no receipts.
-Plan mode requests only `read_file`. The regular profile also requests
-`write_file`, `edit_file`, and `run_command`. The native CLI may add
-`manage_task` to either profile.
+Plan mode passes `--mode plan` alongside a `read_file`-only profile. The
+regular profile also requests `write_file`, `edit_file`, and `run_command`.
+The native CLI may add `manage_task` to either profile. Whenever Antigravity
+reports any `denied_actions` in a headless result, Duet fails closed with
+`agent_error` before accepting text, adopting a session, or writing a receipt.
 
 Duet creates `~/.duet` with owner-only permissions on first use. For
 Antigravity, an existing `~/.duet` must be a directory that you own, with
