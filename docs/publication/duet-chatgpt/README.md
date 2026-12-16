@@ -1,7 +1,7 @@
-# Duet for ChatGPT publication materials
+# Duet publication materials
 
-The Markdown files in this folder are the content sources for the Duet for
-ChatGPT GitHub Pages site in `site/`. The site is published at the package URLs.
+The Markdown files in this folder supply the content for the Duet site in
+`site/`. Check the published pages against the version you plan to submit.
 
 The publisher confirmed these values on 2026-10-26:
 
@@ -21,7 +21,7 @@ four-URL instruction is stricter than the current skills-only format reference.
 
 ## Listing draft
 
-Name: Duet for ChatGPT
+Name: Duet
 
 Subtitle: Two native ChatGPT peers
 

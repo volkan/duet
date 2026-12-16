@@ -1,4 +1,4 @@
-# Duet for ChatGPT terms
+# Duet terms
 
 Publisher: Volkan Altan.
 

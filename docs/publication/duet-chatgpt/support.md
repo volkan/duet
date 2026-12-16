@@ -1,4 +1,4 @@
-# Duet for ChatGPT support
+# Duet support
 
 Report package problems through the
 [Duet issue tracker](https://github.com/volkan/duet/issues).

@@ -1,8 +1,8 @@
-# Duet for ChatGPT privacy notice
+# Duet privacy notice
 
 Publisher: Volkan Altan.
 
-This notice describes the Duet for ChatGPT package. ChatGPT and connected
+This notice describes the Duet plugin. ChatGPT and connected
 tools have their own data handling and account settings.
 
 ## Task information

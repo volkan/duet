@@ -1,6 +1,6 @@
-# Duet for ChatGPT
+# Duet
 
-Duet for ChatGPT coordinates a reviewer and a coder inside ChatGPT Work.
+Duet coordinates a reviewer and a coder inside ChatGPT Work.
 It uses two native ChatGPT peers and the host's internal model routing.
 
 The peers alternate turns within a fixed limit. A local Python helper records
