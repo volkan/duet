@@ -90,7 +90,8 @@ test("initialization negotiates current and prior protocols without sessions", a
     const payload = await response.json();
     assert.equal(payload.id, "init");
     assert.equal(payload.result.protocolVersion, expected);
-    assert.deepEqual(payload.result.capabilities, { tools: {} });
+    assert.deepEqual(payload.result.capabilities, { tools: {}, resources: {} });
+    assert.deepEqual(payload.result.serverInfo, { name: "duet-audit", version: "1.1.0" });
   }
 
   const notification = await post({ jsonrpc: "2.0", method: "notifications/initialized" }, {
@@ -102,9 +103,9 @@ test("initialization negotiates current and prior protocols without sessions", a
   assert.deepEqual(await rpc("ping", undefined, 0), { jsonrpc: "2.0", id: 0, result: {} });
 });
 
-test("discovery advertises the two read-only tools with closed schemas", async () => {
+test("discovery advertises the four read-only tools with closed schemas", async () => {
   const { result } = await rpc("tools/list");
-  assert.deepEqual(result.tools.map(x => x.name), ["audit_duet_run", "compare_duet_runs"]);
+  assert.deepEqual(result.tools.map(x => x.name), ["audit_duet_run", "compare_duet_runs", "check_discussion", "compare_scenarios"]);
 
   const [auditTool, comparisonTool] = result.tools;
   for (const discovered of result.tools) {
@@ -360,7 +361,7 @@ test("legacy batches return one event per request and omit notifications", async
   assert.equal(reply.headers.get("content-type"), "text/event-stream");
   const events = (await reply.text()).trim().split("\n\n").map(line => JSON.parse(line.slice(6)));
   assert.deepEqual(events.map(item => item.id), [1, 2]);
-  assert.equal(events[1].result.tools.length, 2);
+  assert.equal(events[1].result.tools.length, 4);
   assert.equal((await post([notice])).status, 202);
   assert.equal((await post(batch, { "MCP-Protocol-Version": "2025-11-25" })).status, 400);
   assert.equal((await post(Array(9).fill(event("ping")))).status, 413);
@@ -422,7 +423,7 @@ function modernPost(method, params = {}, headers = {}, meta = {}) {
   });
 }
 
-test("modern clients discover and use both tools without a handshake", async () => {
+test("modern clients discover the tools and call the run tools without a handshake", async () => {
   const discovery = await modernPost("server/discover", {}, {}, {
     [metaPrefix + "clientInfo"]: { name: "test-client", version: "2.0" },
   });
@@ -432,14 +433,14 @@ test("modern clients discover and use both tools without a handshake", async () 
   const { result: versionInfo } = await discovery.json();
   assert.equal(versionInfo.resultType, "complete");
   assert.deepEqual(versionInfo.supportedVersions, [modernProtocol, "2025-11-25", "2025-06-18", "2025-03-26"]);
-  assert.deepEqual(versionInfo.capabilities, { tools: {} });
-  assert.deepEqual(versionInfo._meta[metaPrefix + "serverInfo"], { name: "duet-audit", version: "1.0.0" });
+  assert.deepEqual(versionInfo.capabilities, { tools: {}, resources: {} });
+  assert.deepEqual(versionInfo._meta[metaPrefix + "serverInfo"], { name: "duet-audit", version: "1.1.0" });
   assert.equal(versionInfo.ttlMs, 0);
   assert.equal(versionInfo.cacheScope, "public");
 
   const listed = await modernPost("tools/list");
   const { result: inventory } = await listed.json();
-  assert.deepEqual(inventory.tools.map(x => x.name), ["audit_duet_run", "compare_duet_runs"]);
+  assert.deepEqual(inventory.tools.map(x => x.name), ["audit_duet_run", "compare_duet_runs", "check_discussion", "compare_scenarios"]);
   assert.equal(inventory.resultType, "complete");
   assert.equal(inventory.ttlMs, 0);
 

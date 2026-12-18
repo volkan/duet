@@ -37,7 +37,8 @@ async function rpc(method, params, version = legacy, label = method) {
   if (method !== "initialize") headers["MCP-Protocol-Version"] = version;
   if (version === modern) {
     headers["Mcp-Method"] = method;
-    if (params.name) headers["Mcp-Name"] = params.name;
+    const target = method === "resources/read" ? params.uri : params.name;
+    if (target) headers["Mcp-Name"] = target;
     params = { ...params, _meta: {
       "io.modelcontextprotocol/protocolVersion": modern, "io.modelcontextprotocol/clientCapabilities": {},
     } };
@@ -73,7 +74,28 @@ for (const version of [legacy, modern]) {
     assert.ok(hello.supportedVersions.includes(modern));
   }
   const list = await rpc("tools/list", {}, version);
-  assert.deepEqual(list.tools.map(t => t.name), ["audit_duet_run", "compare_duet_runs"]);
+  assert.deepEqual(list.tools.map(t => t.name),
+    ["audit_duet_run", "compare_duet_runs", "check_discussion", "compare_scenarios"]);
+  const scenarioUri = list.tools[3]._meta.ui.resourceUri;
+  const resources = await rpc("resources/list", {}, version);
+  assert.equal(resources.resources[0].uri, scenarioUri);
+  const templates = await rpc("resources/templates/list", {}, version);
+  assert.deepEqual(templates.resourceTemplates, []);
+  const ui = await rpc("resources/read", { uri: scenarioUri }, version);
+  assert.equal(ui.contents[0].mimeType, "text/html;profile=mcp-app");
+
+  const discussion = await rpc("tools/call", { name: "check_discussion", arguments: {
+    constraints: [1], options: [{ id: 1, checks: [{ constraint: 1, status: "fail" }] }],
+    objections: [{ id: 1, option: 1 }], replies: [],
+  } }, version, "discussion");
+  assert.equal(discussion.structuredContent.all_failed, true);
+  assert.deepEqual(discussion.structuredContent.open_objections, [1]);
+  const scenario = await rpc("tools/call", { name: "compare_scenarios", arguments: {
+    left_base: 7, right_base: 20, left_unit: "minutes", right_unit: "minutes", variable_unit: "minutes",
+    lower: 0, upper: 30, value: 13, prefer: "lower",
+  } }, version, "scenario");
+  assert.equal(scenario.structuredContent.threshold, 13);
+  assert.equal(scenario.structuredContent.winner, "tie");
   const audit = async (label, run) => rpc("tools/call",
     { name: "audit_duet_run", arguments: { run } }, version, label);
   for (const [label, run] of Object.entries({ same, changed, timeout, failed })) {

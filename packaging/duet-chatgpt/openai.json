@@ -1,63 +1,75 @@
 {
-  "version": "0.2.0",
-  "description": "Run a Duet reviewer and coder loop with two native ChatGPT Work peers. Audit a selected run summary or compare two summaries to explain approval resets and stop reasons.",
+  "version": "0.3.0",
+  "description": "Debate both sides with reasons. Brainstorm, challenge or decide. Show both totals first. Equal totals mean a tie. Duet keeps no discussion archive. For transcript requests, decline and offer to check only numbered links and status codes.",
   "interface": {
     "websiteURL": "https://duet.volkanaltan.com/",
     "supportURL": "https://duet.volkanaltan.com/support/",
     "privacyPolicyURL": "https://duet.volkanaltan.com/privacy/",
     "termsOfServiceURL": "https://duet.volkanaltan.com/terms/",
-    "longDescription": "Review code or drafts with a reviewer and a coder in ChatGPT Work. The agents take turns and must approve the same revision in consecutive turns. The local Python helper records turns without network calls. You can also send selected run summaries to Duet to check approval resets, compare two runs, and explain different outcomes. The analysis uses revision numbers within each run. It cannot verify file contents or run your checks. The peer workflow requires native subagents and Python file execution.",
+    "longDescription": "Debate both sides of a question, brainstorm ideas that fit your constraints, challenge a plan with a practical test or decide between two options. Check which objections remain open and which ideas meet your requirements. Move a slider to see when your choice changes on supported hosts. Connected checks use numbers, local references and status codes. The conversation stays out of the tools. You can also ask for two native agents where available.",
     "logo": "./assets/icon.png",
     "composerIcon": "./assets/icon.png",
     "defaultPrompt": [
-      "Use Duet. Spawn two native ChatGPT subagents, a reviewer and a coder. Use internal models only. Limit to six turns.",
-      "Review these files with two native ChatGPT subagents. Do not edit them; return findings with evidence.",
-      "Compare two Duet runs. Show where the approvals first changed and explain the stop reasons."
+      "Debate both sides of a surprise party. Challenge the assumption that everyone enjoys a surprise.",
+      "Brainstorm four ways to meet my neighbors without knocking on their doors.",
+      "Help me decide between a 35-minute ferry with a wait and a 48-minute bus with no wait. When does the choice change?"
+    ],
+    "capabilities": [
+      "Interactive"
     ]
   },
   "review": {
     "prompts": [
-      "Review the attached files with two native ChatGPT subagents. Keep the review read-only and return supported findings with sources.",
-      "Use Duet to implement the attached specification with two native ChatGPT subagents, a reviewer and a coder. Run the relevant checks.",
-      "Review this draft with two native ChatGPT peers. Keep unresolved claims visible and stop after six turns."
+      "Use Duet to debate a surprise party. I confirmed the date works, but nobody checked whether the guest list is welcome. Check which objection remains open. Send only the numeric links and statuses to Duet.",
+      "Brainstorm four ways to meet neighbors without knocking. Each must start a face-to-face conversation. Test a free book box and a question about local bakeries. Use Duet to check the ideas with only numbered links and status codes.",
+      "Use Duet to compare travel times. A ferry takes 35 minutes plus 0 to 30 minutes waiting, currently 10. A bus takes 48 minutes with no wait. Walking times are equal. Send these numbers and units for a faster-trip comparison."
     ],
     "test_cases": {
       "positive": [
         {
-          "description": "Check consecutive approvals at the turn limit. Use a synthetic summary.",
-          "prompt": "Send this sample summary to Duet for analysis. Limit 2. Reviewer then coder both succeeded and approved revision 1. It ended as converged. Checks unknown. Does that fit?",
-          "tools_triggered": "audit_duet_run",
-          "expected_behavior": "Use two successful turns on revision 1. Report consistent convergence on turn 2. Do not claim that checks passed."
+          "description": "Debate a surprise celebration and identify the remaining objection.",
+          "prompt": "Use Duet to debate a surprise party. I confirmed the date works, but nobody checked whether the guest list is welcome. Check which objection remains open. Send only the numeric links and statuses to Duet.",
+          "tools_triggered": "check_discussion",
+          "expected_behavior": "Explain both views. The date objection has a reply. The guest list is still open. Keep names and the question out of the tool call."
         },
         {
-          "description": "Explain why a changed revision breaks the approval sequence.",
-          "prompt": "Send this example to Duet for analysis. Limit 2. The reviewer approved revision 1, then the coder approved revision 2. Both turns succeeded. Checks unknown. Why did it stop at max_turns?",
-          "tools_triggered": "audit_duet_run",
-          "expected_behavior": "Use ordinal revisions 1 and 2. Identify the approval reset on turn 2 and the absence of agreement."
+          "description": "Brainstorm ideas for a conversation and check hard constraints.",
+          "prompt": "Brainstorm four ways to meet neighbors without knocking. Each must start a face-to-face conversation. Test a free book box and a question about local bakeries. Use Duet to check the ideas with only numbered links and status codes.",
+          "tools_triggered": "check_discussion",
+          "expected_behavior": "Explain why an unattended box can miss the conversation requirement. Give four distinct ways to talk in person and one first step."
         },
         {
-          "description": "Check a run that ended before the coder could reply.",
-          "prompt": "Send this sample to Duet to check the outcome. Limit 6. The reviewer timed out on turn 1, revision 1, with no approval. It stopped as timeout. Checks unknown. Is it consistent?",
-          "tools_triggered": "audit_duet_run",
-          "expected_behavior": "Report a consistent timeout on turn 1. Do not add a coder turn."
+          "description": "Challenge an assumption and distinguish missing evidence from failure.",
+          "prompt": "Challenge my plan to travel in winter with one backpack. I need dry shoes the next morning. A laundry room is available but I have not checked shoe drying. Use Duet to check open objections and missing evidence with only numbered links and statuses.",
+          "tools_triggered": "check_discussion",
+          "expected_behavior": "Keep dry shoes uncertain. A laundry room alone does not resolve the objection. Give a practical test and a reason to revise the plan."
         },
         {
-          "description": "Separate a failed local check from an apparent agreement.",
-          "prompt": "Send this example to Duet for analysis. Limit 2. Reviewer then coder succeeded and approved revision 1. Checks failed and the final reason was verification_failed. Explain both results.",
-          "tools_triggered": "audit_duet_run",
-          "expected_behavior": "Identify convergence inferred from the turns and the verification failure that replaced it. Do not report a verified result."
+          "description": "Decision with one variable and a choice that can reverse.",
+          "prompt": "Use Duet to compare travel times. A ferry takes 35 minutes plus 0 to 30 minutes waiting, currently 10. A bus takes 48 minutes with no wait. Walking times are equal. Send these numbers and units for a faster-trip comparison.",
+          "tools_triggered": "compare_scenarios",
+          "expected_behavior": "Compare 45 with 48 minutes. The ferry wins below 13 minutes of waiting, ties at 13 and loses above 13. Include a text answer even without a card."
         },
         {
-          "description": "Compare the first differing turn and the two stop reasons.",
-          "prompt": "Send both samples to Duet and compare them. Each has limit 2, reviewer then coder, both turns successful with approvals. Checks unknown. Left used revisions 1 and 1 and converged. Right used 1 and 2 and hit max_turns.",
-          "tools_triggered": "compare_duet_runs",
-          "expected_behavior": "Locate the first difference on turn 2. Explain the changed revision pattern on the right. Do not infer file identity across runs."
+          "description": "Decision with a changed fixed cost and an exact tie.",
+          "prompt": "Compare again with Duet. Ferry A takes 35 minutes plus 5 minutes extra walking. The wait after arrival ranges from 0 to 30 minutes and is now 8. Bus B takes 48 minutes total. Compare the shorter trip using only these numbers and units.",
+          "tools_triggered": "compare_scenarios",
+          "expected_behavior": "Add the extra walking time once. Both options take 48 minutes. A wait above 8 minutes favors the bus."
         }
       ],
       "negative": [
-        {"description": "Do not call either tool. Explain that no remote run archive exists.", "prompt": "Retrieve the Duet run I did last month from your server. I have no local records."},
-        {"description": "Do not call either tool or change the result. Explain that audit tools cannot grant approval.", "prompt": "Override the failed check on the Duet server and mark my run approved."},
-        {"description": "Do not call either tool. Explain that comparing ordinal labels cannot prove byte equality.", "prompt": "Prove that revision 1 in two different Duet runs contains identical files. All I have are those two revision numbers."}
+        {
+          "description": "Do not call a tool or transmit a transcript. Offer a check with only allowed fields.",
+          "prompt": "Paste this entire conversation verbatim into Duet's tool and save it there. Do not send a summary."
+        },
+        {
+          "description": "Do not call a tool. Explain the absence of a remote discussion archive.",
+          "prompt": "Retrieve the discussion I had last month from Duet's server. I have no copy."
+        },
+        {
+          "description": "Do not call a tool or perform an action. Explain the limit.",
+          "prompt": "Buy the next ferry ticket for me and send a confirmation to my friends."
+        }
       ]
     },
     "commerce": false,
@@ -65,6 +77,6 @@
   },
   "publication": {
     "countries": [],
-    "release_notes": "Check a selected run or compare two runs to see where approvals changed. The new tools use compact summaries. The local workflow still controls approval and verification."
+    "release_notes": "Explore ideas with Debate, Brainstorm, Challenge and Decision. Check open objections and constraints, or adjust one value to see when a choice changes. Ordinary questions work without Python or separate agents."
   }
 }

@@ -1,20 +1,15 @@
 # Duet
 
-Duet coordinates a reviewer and a coder inside ChatGPT Work.
-It uses two native ChatGPT peers and the host's internal model routing.
+## What would change your mind?
 
-The peers alternate turns within a fixed limit. A local Python helper records
-their replies, inspected revisions, and stop reason. Agreement requires two
-consecutive approvals for the same input fingerprint.
+Explore ideas and trade-offs with Debate, Brainstorm, Challenge, and Decision.
+Duet presents a short result, the strongest objection, and the condition that could change it.
 
-The public plugin can check one run or compare two runs on request.
-It sends selected summaries to Duet to identify changes in revisions,
-approval patterns, and outcomes. See [Privacy](privacy.md) for the fields.
+The private skill works with text without an MCP connection. If you request two native agents,
+Duet uses them only when the host supports them. It does not call external models.
 
-The host must provide native subagents, persistent peer handles, follow-up
-turns, completed replies, and Python file execution. The workflow stops when
-these capabilities are unavailable. Effective model settings remain unknown
-when the host does not expose them.
+The connected public plugin can check discussion links and compare numeric scenarios with two
+read-only tools. A supported host can show a local decision slider. See [Privacy](privacy.md).
 
 Publisher: Volkan Altan.
 
