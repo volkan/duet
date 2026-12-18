@@ -15,65 +15,93 @@ import tempfile
 KIND = "duet.chatgpt.run"
 ROLES = ("reviewer", "coder")
 STOP_REASONS = ("user_stop", "capability_unavailable", "verification_failed")
+FENCE_LINE = re.compile(r"(`{3,}|~{3,})(.*)")
+LIST_MARKER = re.compile(r"([-+*]|[0-9]{1,9}[.)])( +|$)")
+BLOCK_INTERRUPT = re.compile(r"(?:>|#{1,6}(?: |$)|(?:- *){3,}$|(?:\* *){3,}$|(?:_ *){3,}$)")
+RATIONALE_LINE = re.compile(
+    r"(?:\*\*)?(?:LGTM\s+rationale|Rationale)(?:\*\*)?\s*:\s*(.*)$", re.IGNORECASE,
+)
+
+
+def _list_prefix(content, in_paragraph, following):
+    marker = LIST_MARKER.match(content)
+    if not marker or BLOCK_INTERRUPT.match(content):
+        return 0
+    if marker.end() == len(content) and not following.strip(" \t"):
+        return 0
+    # Only a nonempty bullet or a list starting at one can interrupt a paragraph.
+    if in_paragraph and (marker.end() == len(content)
+                         or marker[1] not in ("-", "+", "*", "1.", "1)")):
+        return 0
+    padding = len(marker[2])
+    return len(marker[1]) + (padding if 1 <= padding <= 4 else 1)
+
+
+def _continues_paragraph(content, *, in_list):
+    if BLOCK_INTERRUPT.match(content) or FENCE_LINE.fullmatch(content):
+        return False
+    if in_list:
+        return not LIST_MARKER.match(content)
+    return not (_list_prefix(content, True, "") or re.fullmatch(r"-+|=+", content))
+
+
+def _inside_fence(lines):
+    fence = ""
+    list_indent = 0
+    in_paragraph = False
+    for index, source in enumerate(lines):
+        line = source.expandtabs(4)
+        content = line.lstrip(" ")
+        if not content:
+            in_paragraph = False
+            continue
+        indent = len(line) - len(content)
+        if indent < list_indent:
+            # A list paragraph can continue without indentation, but a code block cannot.
+            if in_paragraph and _continues_paragraph(content, in_list=True):
+                continue
+            list_indent = 0
+            fence = ""
+            in_paragraph = False
+        if not fence and not list_indent and indent < 4:
+            following = lines[index + 1] if index + 1 < len(lines) else ""
+            prefix = _list_prefix(content, in_paragraph, following)
+            if prefix:
+                list_indent = indent + prefix
+        body = line[list_indent:]
+        marker = None if body.startswith("    ") else FENCE_LINE.fullmatch(body.lstrip(" "))
+        if fence:
+            if marker and marker[1].startswith(fence) and not marker[2].strip(" "):
+                fence = ""
+            continue
+        if marker and (marker[1][0] == "~" or "`" not in marker[2]):
+            fence = marker[1]
+        in_paragraph = bool(body) and not fence and not BLOCK_INTERRUPT.match(body.lstrip(" "))
+    # The unindented approval after a blank line ends any enclosing list item.
+    return bool(fence and not list_indent)
 
 
 def proposes_agreement(text):
-    """Require a final top-level approval stanza, outside quoted examples."""
-    lines = text.rstrip().splitlines()
-    if not lines or lines[-1].strip() != "<<<LGTM>>>":
+    lines = text.replace("\r\n", "\n").replace("\r", "\n").rstrip(" \t\n").split("\n")
+    if not re.fullmatch(r" {0,3}<<<LGTM>>>", lines[-1]):
         return False
-    fence = ""
-    rationale = []
-    collecting = False
-    previous_blank = True
-    quoted_paragraph = False
-    for index, line in enumerate(lines):
-        marker = re.match(r"^\s*(`{3,}|~{3,})", line)
-        if marker:
-            value = marker.group(1)
-            if not fence:
-                fence = value
-            elif value[0] == fence[0] and len(value) >= len(fence):
-                fence = ""
-            previous_blank = False
-            collecting = False
-            rationale = []
-            continue
-        if fence:
-            continue
-        if not line.strip():
-            previous_blank = True
-            quoted_paragraph = False
-            collecting = False
-            rationale = []
-            continue
-        # CommonMark permits unprefixed lazy continuations of a blockquote.
-        if line.lstrip().startswith(">"):
-            quoted_paragraph = True
-        if quoted_paragraph or re.match(r"^(?: {4}| {0,3}\t)", line):
-            previous_blank = False
-            collecting = False
-            rationale = []
-            continue
-        if line.strip() == "<<<LGTM>>>":
-            if index != len(lines) - 1:
-                collecting = False
-                rationale = []
-                previous_blank = False
-                continue
-            normalized = re.sub(r"\s+", " ", " ".join(rationale)).strip()
-            return collecting and len(normalized) >= 20
-        match = re.match(
-            r"^\s*(?:[-*]\s*)?(?:\*\*)?(?:LGTM\s+rationale|Rationale)"
-            r"(?:\*\*)?\s*:\s*(.*)$", line, re.IGNORECASE,
-        )
-        if match and previous_blank:
-            collecting = True
-            rationale = [match.group(1).strip()]
-        elif collecting and line.strip():
-            rationale.append(line.strip())
-        previous_blank = False
-    return False
+    start = len(lines) - 1
+    while start > 0 and lines[start - 1].strip(" \t"):
+        start -= 1
+    if start == len(lines) - 1:
+        return False
+    match = RATIONALE_LINE.fullmatch(lines[start])
+    if not match or _inside_fence(lines[:start]):
+        return False
+    rationale = [match[1]]
+    for source in lines[start + 1:-1]:
+        line = source.expandtabs(4)
+        content = line.strip(" ")
+        if (line.startswith("    ") or content == "<<<LGTM>>>"
+                or not _continues_paragraph(content, in_list=False)):
+            return False
+        rationale.append(content)
+    return len(re.sub(r"\s+", " ", " ".join(rationale)).strip()) >= 20
 
 
 def fingerprint(paths):
@@ -208,7 +236,7 @@ def record(state, args):
 
 
 def transcript(state):
-    lines = ["# Duet for ChatGPT", "", "Stop reason: " + str(state["finished_reason"]), ""]
+    lines = ["# Duet", "", "Stop reason: " + str(state["finished_reason"]), ""]
     for entry in state["history"]:
         reply = entry["reply"]
         # Contain peer output as data even when a reply contains Markdown fences.
@@ -261,7 +289,7 @@ def main(argv=None):
                     record(state, args)
                 elif (not state["finished_reason"]
                       or (args.reason == "verification_failed"
-                          and state["finished_reason"] == "converged")):
+                          and state["finished_reason"] in ("converged", "max_turns"))):
                     state["finished_reason"] = args.reason
                 save(args.run_dir, state)
         else:

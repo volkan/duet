@@ -422,6 +422,10 @@ also validates package artifacts, the installed wheel, and the Claude Code
 plugin on every PR. See [branch protection](../.github/BRANCH_PROTECTION.md) for
 the required checks.
 
+For the [ChatGPT plugin](CHATGPT_PLUGIN.md#validation), test the native workflow
+in ChatGPT Work. Run the [Worker tests](../workers/duet-mcp/README.md)
+separately to check the public plugin's two analysis tools and website.
+
 To check the actual product loop with real agents, run:
 
 ```bash

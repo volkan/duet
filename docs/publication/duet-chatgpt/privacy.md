@@ -16,7 +16,7 @@ These records support turn tracking, review, and exported transcripts.
 
 ## Recipients
 
-The package configures no publisher-operated server or telemetry endpoint.
+The private package runs without a publisher-operated server.
 The helper makes no model or network calls. Prompts and files sent to native
 peers are processed by OpenAI through ChatGPT under your account and workspace
 settings.
@@ -24,6 +24,24 @@ settings.
 If you authorize another connected tool during a task, its own data handling
 applies. Information included in a GitHub support issue is visible through
 GitHub's public issue system. Send only information needed to describe the problem.
+
+## Optional run analysis
+
+The public plugin can check one run or compare two runs when you request it.
+This sends selected summaries to the publisher’s service at duet.volkanaltan.com,
+hosted by Cloudflare. You can run the peer workflow without this analysis.
+
+A summary contains the format version, turn limit, turn numbers, roles,
+outcomes, approval flags, and revision numbers assigned within each run.
+It also includes the stop reason and reported verification status.
+Keep task text, files, paths, replies, fingerprints, credentials, and peer
+handles out of summaries.
+
+The service processes summaries in memory to return the analysis.
+It does not save summaries, call a model, or write request logs.
+Cloudflare processes network information such as IP addresses and request
+times to deliver and protect the service. Its own retention practices apply
+to that information. See the [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/).
 
 ## Retention and user controls
 

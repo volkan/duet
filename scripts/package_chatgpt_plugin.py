@@ -23,6 +23,7 @@ FILES = {
     "plugin.json", "LICENSE", SKILL + "SKILL.md",
     SKILL + "references/peer-brief.md", SKILL + "scripts/control.py",
 }
+PUBLIC_FILES = {"assets/icon.png", "mcp.json", SKILL + "scripts/summary.py"}
 
 
 def validate_interface(interface):
@@ -45,12 +46,12 @@ def validate_interface(interface):
             or len(interface["developerName"]) > 80
             or interface.get("category") != "Developer Tools"
             or interface.get("capabilities") != []):
-        raise ValueError("invalid skills-only plugin presentation")
+        raise ValueError("invalid plugin presentation")
 
 
 def validate_png(icon):
-    if len(icon) > 5 * 1024 * 1024 or icon[:8] != b"\x89PNG\r\n\x1a\n":
-        raise ValueError("public icon must be a PNG below 5 MiB")
+    if len(icon) > 1024 * 1024 or icon[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("public icon must be a PNG of at most 1 MiB")
     position = 8
     header = None
     compressed = bytearray()
@@ -95,7 +96,7 @@ def validate_png(icon):
         raise ValueError("incomplete PNG image")
     width, height, depth, color, compression, filtering, interlace = header
     depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
-    if (not 256 <= width == height <= 4096 or depth not in depths.get(color, ())
+    if (not 256 <= width == height <= 1024 or depth not in depths.get(color, ())
             or compression or filtering or interlace not in (0, 1)
             or (color == 3 and not palette)):
         raise ValueError("invalid PNG dimensions or encoding")
@@ -151,6 +152,27 @@ def validate_public(manifest, files):
     if (not isinstance(prompts, list) or not 1 <= len(prompts) <= 20
             or any(not isinstance(p, str) or not p.strip() or len(p) > 4000 for p in prompts)):
         raise ValueError("invalid public review prompts")
+    expected = {
+        "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+        "mcpServers": {"duet-audit": {
+            "type": "streamable-http", "url": "https://duet.volkanaltan.com/mcp",
+            "extensions": {"com.openai": {"auth": {"type": "none"}}},
+        }},
+    }
+    if json.loads(files["mcp.json"]) != expected:
+        raise ValueError("unexpected public MCP connection")
+    ast.parse(files[SKILL + "scripts/summary.py"], feature_version=(3, 9))
+    cases = review.get("test_cases")
+    for kind, count in (("positive", 5), ("negative", 3)):
+        items = cases.get(kind) if isinstance(cases, dict) else None
+        fields = ["description", "prompt"]
+        if kind == "positive":
+            fields += ["tools_triggered", "expected_behavior"]
+        if (not isinstance(items, list) or len(items) != count
+                or any(not isinstance(item, dict) or any(
+                    not isinstance(item.get(key), str) or not item[key].strip() for key in fields
+                ) for item in items)):
+            raise ValueError("invalid public review cases: " + kind)
 
 
 def validate(root=PLUGIN, public=False):
@@ -158,7 +180,7 @@ def validate(root=PLUGIN, public=False):
     if root.is_symlink() or any(path.is_symlink() for path in paths):
         raise ValueError("plugin must not contain symlinks")
     names = {path.relative_to(root).as_posix() for path in paths if path.is_file()}
-    expected = FILES | ({"assets/icon.png"} if public else set())
+    expected = FILES | (PUBLIC_FILES if public else set())
     if names != expected:
         raise ValueError("unexpected or missing package files: " + str(sorted(names ^ expected)))
     files = {name: (root / name).read_bytes() for name in sorted(names)}
@@ -206,22 +228,45 @@ def inspect_archive(path, files):
                 raise ValueError("archive content mismatch: " + name)
 
 
+def public_asset(publication, name):
+    source = publication / name
+    if source.is_symlink() or source.parent.is_symlink():
+        raise ValueError("public asset must not be a symlink")
+    return source.read_bytes()
+
+
+def public_skill(skill, description, analysis):
+    frontmatter, body = skill.decode("utf-8").split("\n---\n", 1)
+    frontmatter = re.sub(r"(?m)^description: .+$", lambda _: "description: " + json.dumps(description), frontmatter)
+    title = "# Duet\n"
+    if not body.startswith("\n" + title):
+        raise ValueError("missing native workflow title")
+    body = body.replace(title, title + "\n" + analysis.decode("utf-8") + "\n## Native peer workflow\n", 1)
+    return (frontmatter + "\n---\n" + body).encode("utf-8")
+
+
 def package_contents(root=PLUGIN, public=False, publication=PUBLIC):
     manifest, files = validate(root)
     if not public:
         return manifest, files
-    metadata = json.loads((publication / "openai.json").read_text(encoding="utf-8"))
-    if (not isinstance(metadata, dict) or set(metadata) != {"interface", "review", "publication"}
-            or any(not isinstance(value, dict) for value in metadata.values())):
+    metadata = json.loads(public_asset(publication, "openai.json"))
+    if (not isinstance(metadata, dict)
+            or set(metadata) != {"version", "description", "interface", "review", "publication"}
+            or any(not isinstance(metadata[key], str) or not metadata[key].strip() for key in ("version", "description"))
+            or any(not isinstance(metadata[key], dict) for key in ("interface", "review", "publication"))):
         raise ValueError("invalid public metadata sections")
+    manifest["version"] = metadata["version"]
+    manifest["description"] = metadata["description"]
     settings = manifest["extensions"]["com.openai"]
     settings["interface"].update(metadata["interface"])
     settings.update({key: metadata[key] for key in ("review", "publication")})
     files["plugin.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
-    icon = publication / "assets/icon.png"
-    if icon.is_symlink():
-        raise ValueError("public icon must not be a symlink")
-    files["assets/icon.png"] = icon.read_bytes()
+    files["assets/icon.png"] = public_asset(publication, "assets/icon.png")
+    files["mcp.json"] = public_asset(publication, "mcp.json")
+    files[SKILL + "scripts/summary.py"] = public_asset(publication, "summary.py")
+    files[SKILL + "SKILL.md"] = public_skill(
+        files[SKILL + "SKILL.md"], manifest["description"], public_asset(publication, "analysis.md"),
+    )
     with tempfile.TemporaryDirectory(prefix="duet-public-package-") as temporary:
         staging = Path(temporary) / manifest["name"]
         for name, content in files.items():
