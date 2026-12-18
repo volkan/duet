@@ -49,9 +49,9 @@ watermark, or OpenAI or ChatGPT logo.
 
 ## Publication status
 
-We submitted Duet 0.2.0 to OpenAI on 2026-12-18. Its synthetic run checks
-apply to that version only. The 0.3.0 source is a separate candidate.
-Keep its pages, Worker and video separate from the active review.
+On 2026-12-18, we cancelled the 0.2.0 review and submitted Duet 0.3.0.
+OpenAI showed 0.3.0 as **In review** and **Not published**.
+The submission included a new recording of the eight examples in ChatGPT.
 See [package versions](../../CHATGPT_PLUGIN.md#choose-a-package).
 
 Review the published privacy, terms, and support pages before a future submission.

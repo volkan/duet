@@ -16,6 +16,18 @@ Count waiting from arrival at the pier. The trips now tie after eight minutes
 of waiting. The connected card changes the wait. Change the fixed walking
 time in the chat to get a new comparison.
 
+## Challenge a calendar rule
+
+Try this prompt with fictional invitations.
+
+> Decline every meeting unless the invitation asks for a decision.
+> Challenge this rule with an emergency and two requests for the same time.
+> Suggest a revision. Do not access my calendar.
+
+A service outage can require immediate action without a written question.
+Allow verified emergency requests. If two invitations qualify, ask the user
+to resolve the conflict. A routine decision may need only a written reply.
+
 ## Choose a package
 
 Both 0.3.0 candidates use the name `duet-chatgpt`. They are independent
@@ -26,8 +38,8 @@ of the [Duet CLI](USAGE.md). Neither needs Python or an external model key.
   The [Worker](../workers/duet-mcp/README.md) supplies an optional decision
   card. Text still shows the answer and the threshold.
 
-OpenAI showed public 0.2.0 as **In review** and **Not published** on 2026-12-18.
-Keep the 0.1.1 private installation and 0.2.0 review intact during local testing.
+On 2026-12-18, OpenAI showed Duet 0.3.0 as **In review** and **Not published**.
+The previous private and public versions were 0.1.1 and 0.2.0.
 Those versions used a separate workflow for code reviews. Their old run tools
 remain available to earlier clients. New discussions do not use run records.
 The legacy control and summary scripts stay in `packaging/duet-chatgpt/`,

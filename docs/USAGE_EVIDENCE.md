@@ -1,32 +1,24 @@
-# Usage evidence and product direction
+# How one developer used Duet
 
-Audit date: 5 September 2026.
+In 35 of 128 work records with a project task, one developer checked
+existing claims. The audit of 5 September 2026 suggests a use to test
+with others. Can a second agent catch mistakes in a review before
+someone shares it?
 
-An audit of one developer's history across two computers supports a focused
-product hypothesis: **verify an AI review before sharing its claims**. The work
-cohort includes 35 records classified as checking existing claims. This recurring
-workflow is a reason to test the product with other developers; the audit does
-not establish customer adoption, correctness, time savings, or willingness to pay.
-
-This note publishes aggregate counts and paraphrased cases. Original project
-names, folder names, prompts, transcripts, identity mappings, and content
-fingerprints remain outside the repository. The underlying audit artifacts are
-retained privately, so this note is not a publicly reproducible benchmark.
+The records cover two computers and one person. They cannot establish
+adoption, correctness, time saved, or willingness to pay.
 
 ## Scope and method
 
-Personal-computer artifacts were inspected directly. Work-computer totals were
-recomputed from a supplied anonymized export, and its extraction code was read
-without being executed. The work source transcripts, command logs, and
-repositories were unavailable for independent review. Qualitative work findings
-are therefore attributed to the supplied audit.
+We inspected personal files and counted work records from an anonymized
+export. We read the export code without running it. We could not check
+the work transcripts, command logs, or repositories. The [cases](REAL_CASES.md)
+come from the supplied work audit.
 
-The common comparison cohort includes personal attempts classified as
-substantive and work records carrying a project-task category. It retains early
-attempts with task evidence even when no agent completed a reply. Five work
-attempts without task evidence are outside that cohort despite the source
-export's broader substantive label. Task categories otherwise retain each
-source audit's classification.
+The comparison includes substantive personal tasks and work records
+with a project task. It includes attempts that ended before a reply.
+We excluded five work attempts with no task evidence from this group,
+despite the export's broader label. We kept each audit's other categories.
 
 | Measure | Personal | Work | Total |
 |---|---:|---:|---:|
@@ -39,29 +31,29 @@ source audit's classification.
 | Project-task records with recorded harness checks | 3 | 1 | 4 |
 | Passing harness checks on project tasks | 7 | 2 | 9 |
 
-The project-task, dry-run, harness-test, and unclassified rows partition the
-186 retained records. The agreement and check rows are subsets, not additional
-records. Seven work harness fixtures were excluded before export and have no
-individual rows; they are outside these totals.
+The four record types sum to 186. The last three rows count outcomes
+within project tasks. The export excluded seven work test fixtures.
 
-The 108 agreements are recorded convergence stop conditions, not independently
-verified successes. Recorded harness checks are also narrower than all agent
-tool use: an absent harness result does not establish that no check was run.
+The 108 agreements record how runs ended. They do not prove success.
+Agents can also run checks that Duet does not record.
 
-Private comparisons found no matching canonical state fingerprints, nonempty
-transcript fingerprints, or original run IDs across computers. Empty transcript
-matches were excluded from duplicate detection. No records were merged, but
-edited copies can evade exact matching, and repeated tasks remain separate
-records. The total is not a proven count of unique invocations or tasks.
+No run ID or state fingerprint matched across computers.
+No nonempty transcript fingerprint matched either. The audit ignored
+empty transcripts and kept all records.
 
-Coverage is incomplete: the personal audit found stale registry links and
-used a bounded filesystem scan; the work filesystem was unavailable. Project
-grouping also differs between sources, so project counts are not added as unique
-repositories. Both cohorts belong to the same person.
+Copies with edits can escape this check. Repeat tasks count separately.
+The totals cannot establish unique runs or projects.
+
+The personal search had limits and found stale links. We had no access
+to the work filesystem. The audits grouped projects differently.
+
+The source files stay private. This report omits names, paths, prompts,
+transcripts, identity mappings, and fingerprints. Readers cannot
+reproduce the audit from this repository.
 
 ## What the history suggests
 
-The 128 work records with project tasks were classified as follows:
+The work audit grouped the 128 project tasks as follows.
 
 | Task category | Records |
 |---|---:|
@@ -71,69 +63,42 @@ The 128 work records with project tasks were classified as follows:
 | Investigation | 5 |
 | Duet development | 6 |
 
-Review and claim verification are recurring uses in this person's workflow.
-Selected cases in the work audit describe a rebuttal corrected after a
-repository-history comparison, a proposed fix that stopped masking values,
-a severity reduction, a review left unresolved at the turn limit, and one
-exchange with no visible new contribution. These cases illustrate possible
-benefits and limits; they do not establish how often either occurs. None confirms
-downstream human acceptance, posting, merging, or deployment.
+The [five cases](REAL_CASES.md) show how a challenge changed a fix,
+a rebuttal, or a priority. They also show a dispute left open and a
+review with no new finding. The audit cannot show how often this happens
+or whether anyone used, posted, merged, or deployed the work.
 
-[Read the cases in plain language](REAL_CASES.md) for the initial claim,
-challenge, and reported change, including unresolved and low-value exchanges.
+The audit found 25 cases where an agent proposed agreement and the next
+reply did not. It classified 23 events in 22 records as objections and
+two as adapter errors. It used markers to find proposals, then text rules
+and selected readings to classify replies. We could not check each reply.
 
-The work audit identified 25 candidate transitions from a convergence proposal
-to a reply without a proposal. It classified 23 events across 22 records as
-substantive objections and two as adapter errors. Proposal detection used a
-deterministic marker rule; semantic classification used text heuristics and
-selected case reading. The underlying replies were unavailable for independent
-event-by-event reassessment. These are objection classifications, not 23 proven
-defects. Personal events were not extracted with the same method, so there is
-no combined objection rate.
+An objection alone proves no defect. The personal audit did not
+extract events the same way.
+There is no combined rate.
 
-Six objection events occurred at turn five of a six-turn budget. Only one turn
-remained, while normal convergence requires two consecutive agreement turns.
-An objection at that position therefore prevented normal convergence within the
-remaining budget. More turns would create an opportunity for confirmation, not
-a guarantee of resolution. Roles, speaking positions, and budgets were not
-independently varied, so this result cannot support a vendor-quality ranking.
+Six objections came on turn five of six. One turn remained, but agreement
+needs two approvals in a row. More turns would allow another check
+without ensuring agreement. The audit did not vary roles, order, and
+budgets independently, so it cannot rank providers.
 
-Older sampled finding/refutation percentages are omitted because the sample
-membership, selection rule, and validation rubric could not be reconstructed.
-Recorded elapsed time is not interpreted as human time saved or billed cost.
+We omitted earlier sample rates because we could not recover the sample,
+selection rule, or scoring method. Elapsed time cannot show hours saved
+or billed cost.
 
 ## Product priorities and implementation status
 
-The audit motivated these priorities. The current implementation supplies the
-first report workflow; the [finding reference](FINDINGS.md) documents its
-contracts and limits. It does not establish adoption or downstream value.
+The audit led to three parts of the [review workflow](FINDINGS.md).
 
-1. **Make the finding the unit of review.** Produce a concise Markdown report
-   with a stable ID for each claim, its current disposition (supported, refuted,
-   or unresolved), cited evidence, recorded check results, and the last open
-   objection. Keep an agent's assessment distinguishable from executed evidence
-   and a user's decision. Missing evidence should remain visible.
-   **Implemented:** local `review.md`, `--report`, stable IDs, separate agent
-   assessments and harness check records, and explicit coverage gaps.
-2. **Preserve disagreement at the turn limit.** List unresolved findings when a
-   run ends, with a user-selected, bounded continuation for a response and
-   confirmation. Keep the existing stop reason visible and retain the two-turn
-   agreement rule. Late objections should remain inspectable even if the user
-   chooses to stop.
-   **Implemented:** unresolved findings stay in the report; `--continue --resolve`
-   preserves their IDs and defaults to two additional turns in a new run.
-3. **Measure what happens after the report.** In an opt-in pilot, record whether
-   a developer changed a review comment, accepted a useful finding, rejected an
-   unhelpful one, or returned for another task. Keep acceptance separate from
-   technical correctness, and allow participants to report outcomes without
-   submitting private code or transcripts.
-   **Implemented foundation:** optional `--feedback` records fixed-choice
-   usefulness and decisions, with separate stats cohorts. Recruiting a pilot,
-   assessing outcomes, and measuring voluntary repeat use remain to be done.
+- `review.md` and `--report` show each claim's ID, assessments, evidence,
+  checks, gaps, and last open objection.
+- `--continue --resolve` keeps the original stop reason and finding IDs.
+  It starts a new run with two turns by default.
+- Optional `--feedback` records fixed choices about usefulness and decisions.
+  The stats separate run types. Acceptance alone cannot prove correctness.
 
-The [public toy fixture](../examples/review-evidence/README.md) now provides
-repeatable checks for a defect, a refuted claim, and an unresolved requirement.
-The [recorded walkthrough](demos/README.md) demonstrates that fixture's report
-workflow. The next validation step is an opt-in pilot. The
-[validation and attention plan](launch/validation-plan.md) describes how to test
-that workflow with other developers before expanding the product's claims.
+The [public example](../examples/review-evidence/README.md) and
+[demo](demos/README.md) cover a defect, a refuted claim, and an open
+requirement. The [proposed opt-in pilot](launch/validation-plan.md)
+still needs participants. It would track edits to comments, decisions on findings, and repeat use.
+Participants could respond without sharing code or transcripts.

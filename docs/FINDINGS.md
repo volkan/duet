@@ -1,34 +1,26 @@
 # Finding reports and human feedback
 
-Finding reports keep individual review claims inspectable. They show what each
-agent currently thinks, what evidence it cites, and which objections remain
-open. They do not turn agreement into proof.
+Open `review.md` in the run directory to see which claims both agents
+support, which they dispute, and what they checked.
 
 ## Start a review
 
-`--recipe review` enables finding reports by default. Other tasks can opt in:
+Both `review` and `codex-review` enable reports. Use `--finding-reports`
+for other tasks or `finding_reports: true` in YAML or JSON.
 
 ```sh
 duet --finding-reports --task 'Check the claims in review.md against the code'
-duet --recipe review --no-finding-reports  # use the existing transcript workflow
+duet --recipe review --no-finding-reports
 ```
 
-YAML/JSON accepts `finding_reports: true`. Explicit CLI enable/disable flags
-override config and continued-run settings. This setting is independent of
-central metrics; `--no-metrics` still permits local finding reports.
+CLI flags override config and saved settings. `--no-metrics` still
+allows local reports. Each successful turn saves valid assessments in
+`state.json` and updates `review.md` atomically. A report write failure
+leaves the state intact.
 
-Duet asks each agent to append one structured assessment block to its normal
-reply. A claim that the task, kickoff, or other agent already labels with a
-valid ID keeps that ID, such as `F1` or `P1-1`. New claims use `L1` or `P1`.
-Later assessments preserve the ID. The ID grammar is in "Structured reply
-contract" below. The initial review or kickoff supplies claims to investigate,
-not an independent vote supporting them.
-
-Each successful turn stores validated assessments in `state.json` and updates
-`review.md` atomically in the run directory. Failed calls cannot supply finding
-updates. Missing or malformed structured output is counted visibly; Duet does
-not infer findings from ordinary prose. Report-writing failures leave the
-authoritative state and agent work intact.
+Failed calls supply no assessments. Duet counts missing or invalid blocks
+and never infers findings from prose. A first claim gives agents
+something to check. It does not count as a vote.
 
 ## Inspect the result
 
@@ -37,60 +29,47 @@ duet --report RUN_DIR_OR_ID
 duet --report RUN_DIR_OR_ID --json
 ```
 
-These commands read local state without invoking agents, executing saved
-commands, or modifying artifacts. Markdown goes to stdout; save a regenerated
-copy with shell redirection if needed. Invalid or unreadable state exits 3;
-a readable run without structured findings exits 0 and reports them unavailable.
+These commands read local state and print Markdown or JSON. They change
+no files and run no saved commands or agents. Invalid or unreadable
+state returns 3. A run without structured findings returns 0 and
+reports them unavailable.
 
-The report includes:
+Each ID keeps its first claim, latest assessments, evidence gaps,
+and last open objection. Check which turns came from earlier runs.
+Only matching assessments give `supported` or `refuted`.
+Other findings stay `unresolved`.
 
-- Stable claim IDs and the first recorded wording.
-- The latest lead and partner assessments, cited evidence, and inherited/current
-  turn provenance. Missing cited evidence remains explicit.
-- A disposition of `supported` or `refuted` only when both slots agree on it;
-  otherwise `unresolved`, with the last open objection when supplied.
-- For each unresolved finding, the reason, and the count per reason near the top
-  of the report. The three reasons are:
-  - `single_assessment`: only one slot has an accepted assessment of the claim.
-    The other agent did not cross-check it, or its reply was rejected as
-    malformed.
-  - `disputed`: both slots have an accepted assessment, and their latest
-    dispositions are `supported` and `refuted`.
-  - `open`: both slots have an accepted assessment, and at least one latest
-    disposition is `unresolved`.
-- The actual run phase and stop reason, even when findings remain unresolved.
-- Executed harness checks from recorded `verify` results, separate from
-  agent-supplied evidence. A passing run check does not verify every claim.
-- Execution limits, when Claude reported denied tool calls. Each line names the
-  agent, its slot, and its total denied calls. Checks that needed those tools
-  did not run. Successful loop and forced turns count, and so does the
-  `review` recipe kickoff (`review-kickoff`, no slot). Seed extraction does not
-  count. Execution limits cover only the current run's turns.
-  Assessments inherited by `--continue` or `--resolve` keep their limits in the
-  source run's `review.md`. The report never shows tool names or tool input.
+| Reason | Latest assessments |
+|---|---|
+| `single_assessment` | Only one agent gave a valid assessment. |
+| `disputed` | One agent supports the claim and the other refutes it. |
+| `open` | Both replied and at least one marks it unresolved. |
 
-Dispositions are agent assessments, not correctness labels. An agent can cite
-inaccurate evidence or revise a claim's wording; the original wording remains
-visible. Human acceptance is recorded separately through feedback.
+Check the stop reason and the recorded `verify` results separately.
+A passing check need not cover every claim.
 
-`--report --json` emits schema 1, `kind: "duet.finding.report"`. Its `findings`
-array contains each ID, claim, disposition, latest `assessments`,
-`missing_evidence_slots`, `last_open_objection`, and `unresolved_reason`. The
-reason is `single_assessment`, `disputed`, or `open` for an unresolved finding
-and `null` for a `supported` or `refuted` finding. `unresolved_reasons` counts
-the findings per reason; its keys are always present, with a count of `0` when
-none applies. The reason follows the same latest assessments that decide the
-disposition. `events` preserves the validated update sequence;
-`structured_turns`, `executed_checks`, `summary`, `available`, and `truncated`
-explain coverage and limits. `execution_limits` lists `agent`, `slot`, and
-`denied_tool_calls` for each agent with denials.
+Execution limits list denied tool calls by agent and slot for this run.
+Checks that needed those tools did not run. Counts include successful
+loop and forced turns and `review-kickoff` without a slot. They exclude
+seed extraction, tool names, and inputs. For inherited limits, check
+the source report.
 
-These files contain private claim text, code references, paths, and commands.
-They stay in the raw run directory and are never copied into central metrics.
-Inspect them before sharing. Markdown renders supplied content as inert text.
-`review.md` shows each finding ID as inline code in its heading, so that an ID
-cannot render as a link or as emphasis. JSON and `--resolve` use the ID
-unchanged.
+### JSON fields
+
+Schema 1 uses `kind: "duet.finding.report"`.
+
+| Field | Contents |
+|---|---|
+| `findings` | ID, claim, disposition, `assessments`, `missing_evidence_slots`, `last_open_objection`, and `unresolved_reason` (`null` for resolved claims) |
+| `unresolved_reasons` | Counts for all three reasons, including zeros |
+| `events` | Valid updates in order |
+| `structured_turns`, `executed_checks`, `summary`, `available`, `truncated` | Coverage and limits |
+| `execution_limits` | `agent`, `slot`, and `denied_tool_calls` for agents with denials |
+
+Inspect reports before sharing. They can contain private text, code
+references, paths, and commands. These stay outside central metrics.
+Markdown renders supplied text literally and IDs as inline code.
+JSON and `--resolve` keep the exact ID.
 
 ## Continue an unresolved finding
 
@@ -99,49 +78,26 @@ duet --continue RUN_DIR_OR_ID --resolve L1
 duet --continue RUN_DIR_OR_ID --resolve L1 --resolve P2 --turns 4
 ```
 
-The examples above use the placeholder `RUN_DIR_OR_ID`. When a run ends with
-unresolved findings, Duet prints a command that runs as written. It names the
-real run directory and passes the parent of that directory as `--runs-dir`, both
-shell-quoted. The continued run is stored beside the source run. Without
-`--runs-dir`, `--continue` picks its own location, such as `./runs` of the
-current directory. The line before the command gives the counts per reason:
+Replace `RUN_DIR_OR_ID` with a run directory or ID. Select only findings
+marked `unresolved`. Duet starts a new run with two turns by default.
+Set `--turns` to at least two.
 
-```text
-[duet] finding report: /path/to/runs/run/review.md (3 unresolved: 2 single_assessment, 1 disputed, 0 open)
-[duet] continue unresolved findings: duet --continue /path/to/runs/run --runs-dir /path/to/runs --resolve L1 --resolve L2 --resolve L3
-```
+The new run inherits IDs and
+assessments. The original stop reason stays intact. The
+[normal stop rules](USAGE.md#stop-conditions-and-force-prompt) still apply.
 
-The command lists at most five IDs, in report order. When more are unresolved,
-a third line gives the number of IDs left out and points to the report. Duet
-prints no command when no finding is unresolved, when the finding history is
-incomplete (a continuation cannot start from an incomplete ledger), or when the
-run is a dry-run (its session IDs are not real). The per-finding example in
-`review.md` uses the same real directory. A dry-run's `review.md` and
-`duet --report` for a dry-run keep the `<run>` placeholder.
-`duet --report` fills in the directory that it reads, so it stays correct after
-you move or copy a run. A `review.md` file written during a run keeps the
-directory from that time; regenerate it with `duet --report` after a move.
-Without a known directory, the example keeps the `<run>` placeholder. For an
-incomplete ledger, `review.md` and `duet --report` print "Continuation is
-unavailable: the finding history is incomplete." in place of the example.
+For a real run, Duet prints counts and a command with up to five IDs
+in report order. It shows how many it omitted. The command quotes
+the run directory and passes its parent as `--runs-dir`.
+Without that option the run can land in `./runs` instead.
 
-The printed command does not add `--trust-state`. If the saved run holds a
-verify command, agent `extra_args`, or settings that widen authority,
-`--continue` refuses to replay them and names the option. Inspect `state.json`
-before you add it.
+Duet prints no command for a dry run, a complete review with no open
+findings, or an incomplete history. Dry runs and unknown paths use
+`<run>` in report examples. After moving a run, regenerate the examples
+with `duet --report`. For an incomplete history, start a fresh review.
 
-Only IDs currently marked unresolved can be selected. A focused continuation
-defaults to two turns for a response and confirmation; an explicit `--turns`
-must be at least two. It starts a new run, preserves prior finding IDs and
-assessments as inherited events, and tells the agents which claims to revisit.
-The original artifacts and stop reason remain intact. Normal `--continue`
-also inherits the ledger when reports are enabled.
-
-A focused continuation follows the [normal convergence and stop rules](USAGE.md#stop-conditions-and-force-prompt).
-A focused continuation can still finish unresolved or fail. It does not promise
-agreement, automatically grant extra turns, or declare an unresolved finding
-correct. An incomplete ledger at the reporting limit cannot be continued with
-finding reports enabled; inspect it and start a fresh review instead.
+The command omits `--trust-state`. [Inspect saved settings](USAGE.md#continue-a-run)
+before you allow Duet to replay commands or wider permissions.
 
 ## Record an optional human outcome
 
@@ -153,26 +109,24 @@ duet --stats --json
 
 `--usefulness` accepts `useful`, `mixed`, `not_useful`, or `unknown`.
 `--decision` accepts `accepted_finding`, `rejected_finding`, `corrected_comment`,
-`no_change`, or `not_applied`. Both are required. Choose them only when they
-describe your own experience; neither field establishes technical correctness.
+`no_change`, or `not_applied`. Select both values to match your
+experience.
+Neither choice proves technical correctness.
 
-Feedback is opt in and records the latest outcome for a run. Repeating the
-command updates that run's record instead of increasing its count. A nonblocking
-per-run lock asks simultaneous submissions to retry. The command writes
-`feedback.json` locally and, when central collection is enabled, a curated copy
-under `~/.duet/metrics/feedback/<UUID>.json`. Each copy contains only an opaque
-ID, timestamp, run kind, and those two choice labels. It contains no free text,
-project names, paths, code, prompts, or session IDs. Nothing is uploaded.
+Each new response replaces the previous one for that run.
+A per-run lock asks simultaneous writers to retry.
 
-`DUET_METRICS=0` or a saved `metrics_enabled: false` keeps new feedback local.
-Neither deletes earlier central feedback. A central write failure preserves the
-local outcome and reports that limitation. Run the feedback command again to
-retry publication when the store becomes available.
+Duet writes `feedback.json` locally. With collection on, it also writes
+`~/.duet/metrics/feedback/<UUID>.json`. Both contain only an opaque ID,
+time, run type, and the two labels. Duet uploads nothing.
 
-Stats report feedback separately from timing and provider usage. JSON separates
-live, test, dry-run, and unknown cohorts and counts skipped feedback files; the
-human summary shows live usefulness counts. These are optional responses, not
-an acceptance rate over all users or proof that the tool saves time.
+`DUET_METRICS=0` or saved `metrics_enabled: false` keeps new feedback
+local and preserves earlier records. If the central write fails,
+the local record survives. Repeat the command to retry.
+
+[Stats](METRICS.md#reading-comparisons-responsibly) separate feedback
+from timing and usage. These answers cannot measure overall acceptance
+or time saved.
 
 ## Structured reply contract
 
@@ -184,17 +138,21 @@ an acceptance rate over all users or proof that the tool saves time.
 
 Use exactly one top-level triple-backtick block labelled `duet-findings`. Keep
 LGTM rationale and the sentinel outside it. An empty `findings` array means no
-updates. The block is bounded at 64 KiB and 50 unique IDs. Claims, objections,
-and each of up to eight evidence strings are limited to 2,000 characters. An ID
-has 1 to 32 ASCII characters: it starts with a letter or digit, then uses
-letters, digits, `.`, `_`, or `-`. Agents use `L<n>` or `P<n>` for claims that
-they introduce. IDs are case-sensitive. An agent reuses a valid ID that the
-task, the kickoff, or the other agent gives to a claim. When a label is not a
-valid ID, such as `#1`, the agent allocates `L<n>` or `P<n>` and names the label
-in the claim. Malformed blocks are rejected as a whole. Reports cap
-history/events at 1,000 and expose truncation explicitly.
+updates. Duet rejects a malformed block in full.
 
-The [review evidence fixture](../examples/review-evidence/README.md) supplies
-fresh toy code and repeatable checks for a defect, a refuted comment, and an
-unresolved requirement. Its authored expectations are an illustration, not
-measured agent performance.
+A block can contain up to 64 KiB and 50 unique IDs. Claims, objections,
+and each of up to eight evidence strings are limited to 2,000 characters.
+
+An ID has 1 to 32 ASCII characters. Start with a letter or digit, then use
+letters, digits, `.`, `_`, or `-`. Agents use `L<n>` or `P<n>` for claims that
+they introduce. IDs are case-sensitive.
+
+An agent reuses a valid ID that the
+task, the kickoff, or the other agent gives to a claim. When a label is not a
+valid ID, such as `#1`, the agent assigns `L<n>` or `P<n>` and names the label
+in the claim. Reports show when history reaches the 1,000-event limit
+and Duet cuts it short.
+
+Try the [public example](../examples/review-evidence/README.md) to repeat the checks.
+It covers a defect, a refuted comment, and an open requirement.
+The expected results do not measure agent performance.
