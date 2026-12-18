@@ -1,14 +1,13 @@
-# Subagents in Duet
+# Subagents in the Duet CLI
 
-Duet's peers must do their work directly. Running a CLI in batch mode does
-not, by itself, prevent that CLI from delegating to additional agents. An
-earlier Codex test had two top-level Duet sessions **and** a native
-`spawn_agent` call, so counting peer sessions was insufficient.
+Duet disables native delegation for both agents. This covers fresh
+and resumed turns, seed extraction, forced turns, and Claude's
+built-in review kickoff. Both agents must do their own work even
+when project instructions ask them to delegate.
 
-Current source disables native delegation for every adapter call, including
-fresh turns, resumes, seed extraction, and forced turns. The built-in Claude
-review kickoff also denies delegation tools. Role prompts tell both peers to
-work directly even when a project's instructions request subagents.
+[Duet in ChatGPT](CHATGPT_PLUGIN.md) can use two native agents
+when you ask for them and the host supports them.
+This guide covers the command-line tools.
 
 ## Native controls
 
@@ -22,119 +21,86 @@ work directly even when a project's instructions request subagents.
 | ZCode | Fixed plan-mode review calls deny `Task`, `Agent`, `Skill`, workflow, shell, and write tools; dynamic workflows are disabled. `extra_args` and coder roles are refused; native MCP must be disabled explicitly. | [Native backend and limits](ZCODE.md) |
 | Gemini | Set `experimental.enableAgents: false` through a private temporary system-settings overlay. Preserve the original system-defaults file location for each child process. | [Configuration and precedence](https://geminicli.com/docs/reference/configuration/), [Settings loader](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/config/settings.ts) |
 
-Antigravity resumes with the tools from the original turn. Duet reuses its
-profile name and checks the conversation UUID and plan setting against a
-private local receipt under `~/.duet/agy-sessions/`. Duet records each receipt
-once after a successful fresh native turn. Missing or mismatched receipts
-block resume, including with `--trust-state`. Dry runs create no receipts.
-Plan mode passes `--mode plan` alongside a `read_file`-only profile. The
-regular profile also requests `write_file`, `edit_file`, and `run_command`.
-The native CLI may add `manage_task` to either profile. Whenever Antigravity
-reports any `denied_actions` in a headless result, Duet fails closed with
-`agent_error` before accepting text, adopting a session, or writing a receipt.
+### Antigravity
 
-Duet creates `~/.duet` with owner-only permissions on first use. For
-Antigravity, an existing `~/.duet` must be a directory that you own, with
-group and other write permissions disabled. The receipt directory must also
-have owner-only permissions.
+Duet checks the original profile name, conversation ID, and plan
+setting against a private receipt in `~/.duet/agy-sessions/`.
+It writes the receipt once after a successful fresh turn.
+Dry runs create none. Missing or mismatched receipts block resume
+even with `--trust-state`.
 
-User tool exclusions are preserved when Duet adds its own. Codex controls
-follow extra config arguments and are reapplied when continuing an old run.
-`--trust-state` does not opt out. OpenCode remote `--attach` and the old
-`--dangerously-skip-permissions` override are rejected because Duet cannot
-enforce its local controls through those paths.
+Only the owner can access the receipt directory. You must own
+`~/.duet` and prevent group or other writes. Duet creates new
+directories with owner-only access.
 
-OpenCode's existing `OPENCODE_CONFIG_CONTENT` accepts JSONC comments and
-trailing commas, matching the native parser. CLI v2 applies inline config only
-to a `--standalone` private server — the shared background service ignores it
-— so both the run and its config check use `--standalone` there. Gemini system settings accept
-comments. Quoted strings and other settings are preserved. Invalid syntax or
-a non-object config stops the invocation instead of silently dropping settings.
-Gemini's original settings file is untouched, its system-defaults path remains
-the original sibling file unless explicitly overridden, and the private copy
-is removed after the call. Relative system-settings paths resolve from the
-peer's working directory. Symlinked settings retain the defaults file beside
-the configured path, not beside the symlink target. Neither mechanism moves
-credentials or changes the user's global configuration.
+With `--mode plan`, the profile requests only `read_file`.
+The regular profile adds `write_file`, `edit_file`, and `run_command`.
+The CLI can add `manage_task` to both. Any denied action in a headless
+result ends the turn with `agent_error` before Duet accepts a reply,
+session, or receipt.
 
-OpenCode managed configuration can override inline settings, so the native
-configuration check must succeed before the peer starts. It uses the same
-child environment and effective working directory, runs no model request,
-and has a 30-second cap within the turn's time budget. On v1, the check uses
-the run's `--dir` and `--pure` settings whether the prompt uses an argument
-or standard input. Duet does not print or persist the configuration output.
-A failed check ends the turn before the peer starts.
+### Configuration checks
 
-The v2 check refuses any source with an `allow` or `ask` action matching `subagent` or `task`.
-It checks top-level and agent-scoped rules, including legacy permission maps.
-Action patterns use `*` for any sequence and `?` for one character.
-All other characters are literal. Matches cover the whole value and are case-sensitive.
-Explicit `deny` rules remain permitted. This check does not calculate a merged permission policy.
+Duet keeps user exclusions. It applies Codex controls after extra
+arguments, including on continuation. `--trust-state` cannot disable them.
 
-These controls require CLI versions that support the documented settings.
-An unsupported flag or configuration error ends the turn; Duet does not retry
-with delegation enabled. The published 0.2.12 package predates this policy.
+Unsupported flags and config errors stop the turn. Duet never retries
+with delegation on. Version 0.2.12 predates this policy.
+
+OpenCode accepts JSONC comments and trailing commas in `OPENCODE_CONFIG_CONTENT`.
+Duet rejects `--attach` and `--dangerously-skip-permissions`.
+On v2 the shared service ignores inline settings, so Duet uses
+`--standalone` for the run and its check.
+
+Before each OpenCode call, Duet checks the configuration in the agent's
+directory and environment. The check uses up to 30 seconds of the turn.
+It sends no model request and never logs or saves the output.
+On v1 it keeps `--dir` and `--pure` even with standard input.
+
+On v2, any `allow` or `ask` matching `subagent` or `task` blocks launch.
+Duet checks each source, including agent rules and legacy maps.
+A later `deny` cannot override the check. Matches cover the whole value
+and respect case. Only `*` and `?` have special meanings.
+
+Gemini accepts comments. Duet resolves relative paths from the agent's
+directory and removes its private settings copy after each call.
+Unless overridden, the defaults file stays beside the configured path,
+even for a symbolic link.
+
+Both adapters preserve quoted strings and
+other settings. They reject invalid syntax and non-object configs.
+They leave credentials and global settings in place.
 
 ## What the policy establishes
 
-It restricts the CLIs' native delegation facilities. It is **not an operating
-system barrier against every possible additional model call**. Custom startup
-hooks, plugins, MCP servers, explicit kickoff/verification commands, or an
-agent's shell command can invoke another process or service. The role prompt
-prohibits workarounds, but a prompt alone cannot enforce that boundary.
-Already-running children from a session created outside Duet are not canceled
-by this policy; use fresh sessions when that history is unknown.
+The policy limits native delegation. Hooks, plugins, MCP servers, and shell commands can start other processes.
+Custom kickoff and verification commands can also call other services. It cannot cancel
+existing child sessions. Use fresh sessions when their history is unknown.
 
-For tool comparisons, inspect the native session events as well as Duet's
-transcript. Check executed delegation calls and child-session records, not
-just an agent's claim that it worked alone. Compaction, retries, verification,
-and the review kickoff can still produce additional work; two peers does not
-mean exactly two model requests.
-
-New state and metrics profiles record `subagent_policy: "disabled"`. This is
-the launch policy, **not a measured zero-subagent count**. Historical
-records without it remain unknown. Metrics groups distinguish that policy so
-older unrestricted runs are not silently pooled with restricted runs.
+Check native events for delegation calls and child sessions.
+`subagent_policy: "disabled"` in state and metrics records launch settings
+only. Older records with no policy stay in a separate group.
+Retries, compaction, checks, and kickoff can add more model calls.
 
 ## Validation
 
-Antigravity CLI 1.5.24 was checked against a loopback model endpoint with
-synthetic prompts. The requests contained the profile's allowed tools and
-`manage_task`, with no native delegation tools, on fresh and resumed turns.
-`init.tools` listed additional tools absent from those requests. Use
-`python3 scripts/check_agy_tools.py` to repeat the model request check.
+These checks cover specific versions and runs. They cannot rank models.
 
-Codex CLI 0.149.0 resolved `multi_agent=false` and `guardian_approval=false`
-with Duet's complete flags, including after conflicting feature flags and a
-named app's `approvals_reviewer="auto_review"` setting. This establishes the
-resolved feature state; an app-specific automatic-review event has not been
-exercised. The native event audits below cover the tested workflows, not every
-app approval path.
+| Tool | What the checks showed |
+|---|---|
+| Antigravity 1.5.24 | Fresh and resumed requests to a local test endpoint included the profile tools and `manage_task`. They excluded delegation tools despite the longer `init.tools` list. Repeat with `python3 scripts/check_agy_tools.py`. |
+| Codex 0.149.0 | Both `multi_agent` and `guardian_approval` resolved to `false` even with conflicting flags and a named app's `approvals_reviewer="auto_review"`. The test did not trigger an app-specific review event. |
+| OpenCode 1.18.12 | Checks accepted JSONC and zero depth and rejected a managed depth of two before launch. The four-turn S2 run without `task` calls predates this check. The OpenAI-only environment lacked the provider for a live retest. Adapter tests cover resume, privacy, and timeouts. |
+| Claude Code 2.1.221 | The CLI accepted the flags. Expired OAuth stopped the live turn. |
+| Gemini and Copilot | Both CLIs were absent. Checks used official references and mock calls. |
 
-Duet's CLI reviewed this PR with `gpt-5.6-sol` and `gpt-5.6-terra`, both at
-high reasoning, through the same Codex sign-in. Their four-turn review found
-a missing default seed and incorrect speaking order for resumed review
-recipes. After corrections and focused follow-ups, both reviewers converged
-with an LGTM rationale. Native records confirmed the selected models and
-reasoning, with no delegation calls or matching child-session records.
+A four-turn Codex review used `gpt-5.6-sol` and `gpt-5.6-terra` at high
+effort on one account. It found missing input and a wrong starting
+agent on resume. The agents agreed after fixes and follow-up checks.
+Native events confirmed the selections and showed no delegation or
+matching child sessions.
 
-The Codex/Codex `make loop-test` S2 fixture used Sol and Terra at low reasoning
-and converged in four turns; rejection, correction, verification, and the
-hidden validator passed. Both native session records contained no delegation
-calls. An earlier unrestricted fixture's reviewer record contained one
-`spawn_agent` call and two `wait_agent` calls. These observations cover those
-runs and do not establish comparative model quality.
-
-OpenCode 1.18.12's native config probes accepted JSONC and depth zero and
-refused a managed depth of two before any model invocation. An earlier build,
-before the managed-config preflight was added, completed the four-turn S2
-fixture without native `task` calls. The new preflight has not completed a
-live OpenCode model loop: this environment has no configured OpenAI provider
-for OpenCode, and the final review was restricted to OpenAI models. Fresh and
-resumed paths, probe privacy, and timeout handling have adapter-test coverage.
-
-Claude Code 2.1.221 accepted the launch flags but could not complete a live
-turn because its OAuth session had expired. Gemini and Copilot were not
-installed in this validation environment; their controls were checked against
-the official references and tested through mocked adapter calls. These gaps
-are not live verification of those backends.
+The S2 loop test used the same pair at low effort. Rejection, correction,
+verification, and the hidden check passed in four turns. Neither session
+recorded delegation. An earlier unrestricted reviewer called `spawn_agent`
+once and `wait_agent` twice.

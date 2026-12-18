@@ -1,21 +1,18 @@
 # ZCode with Duet
 
-ZCode can load the shared Duet skill as a host. A ZCode peer also needs the
-native `zcode` backend. Host skill installation alone does not add a backend
-or connect another CLI's account. Native peers require Duet 0.2.17 or later.
-Upgrade `duet-cli` through your package manager. For a source install, run
-`make install` from the checkout.
+Use ZCode to start Duet or as a read-only agent. To run as an agent,
+ZCode needs a [native account](#account-initialization) and Duet 0.2.17
+or later. [Upgrade the CLI](INSTALLATION.md#upgrade) if needed.
 
 ## Host shortcuts
 
-Install the shared skill as described in [Installation](INSTALLATION.md#shared-skill).
-See its [CLI checks](../plugins/duet/skills/duet/SKILL.md#prerequisites) before
-launch. Command examples may differ from installed CLI versions.
-In ZCode, invoke `/skill duet` followed by the task or Duet arguments.
-Specify the review target and whether you want findings only or fixes.
-See [Review only](USAGE.md#review-only) and [Review and fix](../README.md#review-and-fix).
+Install the [shared skill](INSTALLATION.md#shared-skill). In ZCode, type
+`/skill duet` followed by your task or options. Name the review target
+and say whether you want [findings only](USAGE.md#review-only)
+or [fixes](../README.md#review-and-fix).
 
-For a `/duet` shortcut, run these commands from the target project:
+For a `/duet` shortcut, use your checkout's absolute path.
+Run these commands from the target project.
 
 ```bash
 mkdir -p .zcode/commands
@@ -23,31 +20,22 @@ ln -s /absolute/path/to/duet/plugins/duet/integrations/zcode/duet.md .zcode/comm
 zcode commands inspect duet --json
 ```
 
-Use your Duet checkout's absolute path. The link command fails if the destination exists.
-Start a new ZCode session, then invoke `/duet` with your task or Duet arguments.
-The wrapper requires the shared skill and forwards arguments through ZCode's native command handling.
-It contains no separate launch or monitoring logic.
-Use the [status report](USAGE.md#--status-run_dir_or_id) to find run logs after a launch failure.
-
-For Antigravity model peers, see [Antigravity peers](USAGE.md#antigravity-peers).
+The link needs a free destination. Restart ZCode and use `/duet`.
+The command passes your arguments to the shared skill.
 
 ## Native review peer
 
-The backend supports read-only `reviewer`, `triage-reviewer`, and `planner`
-roles through a ZCode account. It does not support coder roles, custom API
-providers, or `extra_args`. Pair it with another backend for implementation.
+ZCode supports `reviewer`, `triage-reviewer`, and `planner`.
+Use another backend for edits. Custom API providers and `extra_args`
+are unavailable.
 
-Duet uses the official `zcode` executable on PATH. On macOS, it can also use
-the headless runtime in `/Applications/ZCode.app` through an installed Node.js.
-It does not install a community CLI or copy account credentials.
+Duet uses the official `zcode` on `PATH` or, on macOS, the
+[desktop runtime](#desktop-cli-in-a-terminal) with Node.js.
+Complete [sign-in](#account-initialization) and
+[disable native MCP](#native-mcp-prerequisite) before launch.
 
-Complete [account initialization](#account-initialization) and the
-[native MCP prerequisite](#native-mcp-prerequisite) before launching a peer.
-Duet finds the PATH CLI's bundled catalog through its real executable path, including symlinks.
-It never pairs a PATH CLI with another installation's catalog.
-
-Use the native provider-qualified model ID. OpenCode's
-`opencode/glm-5.3` belongs to a different provider and account.
+Use your ZCode account's provider and model ID. This example uses
+Z.ai Individual. OpenCode's `opencode/glm-5.3` uses a different account.
 
 ```bash
 duet --lead zcode:reviewer \
@@ -84,25 +72,16 @@ For different reasoning per peer, use a JSON config:
 }
 ```
 
-This example names the Z.ai Individual provider. Use the native provider ID
-for the connected account. Model access and supported reasoning levels remain
-ZCode's responsibility; an unavailable selection must fail, not change providers.
-Supported reasoning levels are a property of the model and its provider
-catalog, not of Duet or ZCode. The error for an unsupported reasoning level
-lists the supported levels. Report those levels and launch with a changed
-level only after the user picks one. A
-run-level `--reasoning` applies to both agents. To give one agent another level,
-set its `reasoning_effort` in a `--config` file.
+The provider catalog sets the model's effort levels. An unsupported
+level returns the available choices. Ask before changing the level.
+`--reasoning` applies to both agents. Use `reasoning_effort` per agent
+in a config file.
 
 ## Account initialization
 
-The desktop OAuth record alone does not establish the standalone CLI connection.
-The official CLI also stores an account identity and auth source. Initialize
-them with its normal `login zai` or `login bigmodel` flow. Do not copy tokens,
-renew an unrelated OpenCode key, or add identity values by hand.
-
-With the official CLI installed, a separate profile keeps its default model
-out of the desktop's personal provider configuration:
+The standalone CLI needs an account identity and login source even if
+you use the desktop app. Run `login zai` or `login bigmodel`.
+Use a separate profile to keep model settings out of your desktop config.
 
 ```bash
 mkdir -p "$HOME/.duet/zcode"
@@ -120,40 +99,26 @@ ZCODE_PERSONAL_PROVIDER_CONFIG_FILE="$HOME/.duet/zcode/provider.json" \
   login zai --no-browser
 ```
 
-Complete the first-party OAuth approval. The native login owns credential
-storage. The separate profile contains model settings, not credentials.
-`Select a model before continuing` can also mean the account is not available;
-it does not prove that the requested model name is wrong.
-When a ZCode turn fails and the error output or the `error` field of its JSON
-summary contains `project_token_login_failed`, `project_token_login_required`,
-or `Select a model before`, Duet adds a `[duet] hint:` line to the error. Duet
-matches each marker as a substring. It does not search the reply text. The line
-points to the login command. Duet adds no hint for a timeout.
+Complete the provider's sign-in. The desktop app and CLI share
+`~/.zcode/v2/credentials.json`. The profile above holds model settings.
+Never copy tokens or set an identity by hand. `zcode logout` removes
+the shared login.
 
 ## Desktop CLI in a terminal
 
-The macOS ZCode desktop app includes a CLI at
-`/Applications/ZCode.app/Contents/Resources/glm/zcode.cjs`. Run it with
-Node.js. Bun cannot load it and fails with `No such built-in module: node:sea`.
-
-The desktop bundle has no terminal UI. With no command, it fails with
-`Cannot find package '@zcode/tui'`. Use it for commands such as `-p`, `login`,
-`logout`, `doctor`, and `app-server`. A terminal UI needs another ZCode
-installation.
-
-For headless use and for Duet, link the desktop entry file as `zcode` on PATH.
-This needs Node.js on PATH. The link command fails if the file exists.
+If `zcode` is absent from `PATH` on macOS, Duet uses the app's CLI
+through Node.js. Bun fails with `No such built-in module: node:sea`.
+For headless use in a terminal, put Node.js on `PATH` and create this
+link if the name is free.
 
 ```bash
 ln -s /Applications/ZCode.app/Contents/Resources/glm/zcode.cjs ~/.local/bin/zcode
 ```
 
-Duet follows the link to the same bundle and uses the catalog of that bundle.
-It needs no variable.
-
-If another installation supplies the terminal UI, do not link the desktop
-entry file. Put a wrapper on PATH as `zcode` that selects between the
-installations:
+The bundle supports `-p`, `login`, `logout`, `doctor`, and `app-server`.
+With no command it reports `Cannot find package '@zcode/tui'`.
+For a terminal interface, use a separate installation. If you need both,
+use a wrapper in place of the link.
 
 ```sh
 #!/usr/bin/env sh
@@ -163,158 +128,106 @@ case "${1-}" in
 esac
 ```
 
-The terminal UI goes to the other installation. Headless commands, which are
-the commands that Duet runs, go to the desktop CLI. The catalog variable on the
-Duet command therefore names the desktop catalog.
-
-Duet uses `zcode` from PATH first. It finds the catalog only through the real
-executable path. A wrapper script hides that path, and Duet then fails with
-`Cannot locate the PATH ZCode CLI's catalog`. The error text names two fixes:
-replace the wrapper with a link, or set this variable on the Duet command only:
+Duet follows links to the executable's catalog. A wrapper hides that path.
+For `Cannot locate the PATH ZCode CLI's catalog`, use a link or set
+the catalog path for the Duet command only. Match the installation
+that runs headless calls. A global export can also affect the terminal interface.
 
 ```bash
 ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/Applications/ZCode.app/Contents/Resources/config/provider/zcode-builtin.json \
   duet --lead zcode:reviewer ...
 ```
 
-Use the catalog of the installation that runs headless calls. A wrapper can
-send other commands, for example the terminal UI, to another installation. An
-exported variable also reaches that installation, which then reads a catalog
-that is not its own.
+### Check the login
 
-On macOS, if `zcode` is not on PATH, Duet runs the desktop CLI through Node.js
-and needs no variable.
-
-The desktop app and the CLI read the same credential store,
-`~/.zcode/v2/credentials.json`. The CLI login adds its account identity to that
-store. For the login command, see [account initialization](#account-initialization).
-The help text of `zcode logout` is "Remove the shared Z.AI login credentials".
-Do not copy tokens between installations.
-
-Check the CLI with these commands:
+Pass `--mode plan` because `-p` defaults to `yolo`.
 
 ```bash
 zcode doctor
 zcode -p 'Reply with OK.' --mode plan
 ```
 
-`-p` uses the `yolo` permission mode by default. Always pass `--mode plan` for
-this check.
+Before a model call, the CLI exchanges the saved login token for
+a project token. On failure, Duet looks for these strings in error
+output or the JSON `error` field. It adds a `[duet] hint:` with the login
+command. It skips replies and timeouts.
 
-Before the model request, the CLI sends the stored login token to the account
-service to get a project token. Two errors can come from this step:
-
-- `project_token_login_required`: the credential store has no login token or
-  no account identity. Run the login command from
-  [account initialization](#account-initialization), then repeat the check.
-- `project_token_login_failed`: this step did not return a project token. The
-  service rejected the stored token, or the CLI could not reach the service.
-  Make sure that the network is available. Then log in again and repeat the
-  check.
+| Message | What to check |
+|---|---|
+| `project_token_login_required` | Missing login token or identity. Sign in again. |
+| `project_token_login_failed` | The service rejected the token or could not be reached. Check the network and sign in again. |
+| `Select a model before` | Check account access before changing the model ID. |
 
 ## Native MCP prerequisite
 
-Native plan mode allows some MCP tools that do not declare themselves
-destructive, including tools with missing annotations. It is not a read-only
-MCP boundary. Review execution therefore requires effective native
-`features.mcp: false` in the target's ZCode configuration. Duet checks this
-prerequisite and does not change the user's settings. Existing MCP-enabled
-projects need an explicit native configuration decision before using this backend.
-To avoid duplicating the whole native schema, Duet certifies MCP=false only
-from this complete minimal document, for example in `.zcode/config.json`:
+Plan mode can allow Model Context Protocol (MCP) tools with missing
+safety labels. For read-only reviews, Duet requires native MCP to be off.
+It checks your settings without changing them. The file that sets
+`features` last must contain only this document.
 
 ```json
 {"features": {"mcp": false}}
 ```
 
-Duet reads `~/.zcode/cli/config.json` first. Then it reads `zcode.json` and
-`.zcode/config.json` in each folder, from the repository root down to the
-target folder. Without a repository root, it reads only the target folder.
-The last file that sets `features` decides, and it must be the minimal
-document. A richer file could be ignored by native validation because of an
-unrelated invalid field. Duet refuses that uncertain state instead of assuming
-MCP is disabled.
+Duet first reads `~/.zcode/cli/config.json`. It then reads `zcode.json`
+and `.zcode/config.json` in each folder from the repository root to
+the target. Outside a repository it checks only the target after
+the user config. Extra fields could make ZCode reject the entire file.
 
-When the check fails, the error names one file to create or change, and its
-exact content. When the error says to change a file, the file then holds only
-this document, so other settings in it are lost. Move any that you need to
-another file first. A new Duet worktree contains only committed files. When
-Duet creates the worktree, the error names the file under the repository root
-of the main checkout and tells you to create and commit it. In this case, the
-folders that the error lists are the folders of the worktree. A reused
-`--worktree-path` worktree reads its own files.
+**Preserve other settings before replacing a file.** The error names
+the file and required contents. A fresh worktree sees only committed
+files. For that case, the error names a file to commit in the main
+checkout and lists the worktree folders. A reused `--worktree-path`
+has its own files.
 
 ## Launch check
 
-Before the first agent call, Duet checks each ZCode peer. The check repeats
-the local checks of each turn:
+Duet checks the role, model, runtime, MCP setting, catalog, and effort
+before launch and on each turn. The check calls no model.
+It runs before kickoff except for worktree checks that need the worktree
+to exist. Those run after kickoff.
 
-- the role and the model ID;
-- the ZCode runtime;
-- the MCP prerequisite;
-- the native catalog, with the requested reasoning level.
-
-The check makes no model call. It runs before a configured kickoff command. For
-a peer in a worktree (a new one or `--worktree-path`), the MCP prerequisite is
-checked after the worktree exists. The kickoff command runs before that, so
-this failure appears after the kickoff.
-
-A failed check ends the run with `setup_error` and exit code 1. The error names
-the agent and the fix. `--dry-run` skips the check. Each turn repeats it.
+Failure gives `setup_error` and exit code 1. `--dry-run` skips the check.
+Use [status](USAGE.md#--status-run_dir_or_id) to find logs.
 
 ## Session and safety contract
 
-Headless ZCode has no model/effort CLI flags. Duet supplies the requested
-selection through a private, credential-free provider profile using the
-official configuration schema. The shared account store stays in place.
-The profile is removed after each turn. Global provider files are unchanged.
-The native catalog validates the requested account model and effort before
-launch. The peer profile disables every other catalog model, including models
-on hidden providers. It snapshots the validated public catalog and disables
-remote catalog refresh for the child. Native fallback cannot select another model.
-An explicit effort also narrows the selected model to that validated level.
-Native resume then rejects an externally changed effort instead of using it.
-The macOS runtime supplies its builtin catalog. PATH CLI installations use their own bundled catalog.
-A PATH link to the desktop entry file uses the catalog of that desktop bundle.
-An explicit `ZCODE_BUILTIN_PROVIDER_CONFIG_FILE` overrides discovery.
-A self-contained executable or wrapper without an accessible bundled catalog needs this variable on the Duet command only:
+Headless ZCode has no model or effort flags. Duet creates a private
+profile for each turn and removes it afterward. The profile has no
+credentials and leaves global settings intact.
 
-```bash
-ZCODE_BUILTIN_PROVIDER_CONFIG_FILE=/absolute/path/to/that/zcode/installation/provider/zcode-builtin.json duet ...
-```
+Duet uses a snapshot of the validated catalog. It disables remote refresh
+and all other models, including hidden ones. An explicit effort limits
+the model to that level. Resume rejects changes. For a wrapper or
+self-contained executable, [supply the matching catalog](#desktop-cli-in-a-terminal).
 
-Use the public JSON catalog from the installation that runs headless calls. A PATH CLI never borrows the desktop installation's catalog.
 ZCode’s headless CLI takes the combined role and partner message in one
 `--prompt` argument. For a fresh second ZCode peer, the original brief and latest
 reply count together toward its size limit. The limit depends on the operating
 system and the other arguments and environment. If the OS rejects the argument size, Duet
 reports an agent error. Shorten the prompt or select a peer that can use stdin.
 
-
-Calls use plan mode, disable dynamic workflows, and deny delegation,
-shell, write, web, and workflow tools. This limits the native tool surface;
-it is not an operating system sandbox. Custom hooks and plugins retain the
+Calls use plan mode. Duet disables dynamic workflows and denies
+delegation, shell, write, web, and workflow tools. These controls
+cannot enforce an operating system sandbox. Custom hooks and plugins retain the
 same limitations described in [the subagent policy](SUBAGENTS.md).
 
-The adapter preserves all explicit tool denials from native user and discovered
-project configurations. It combines them conservatively, even when a later
-native file would replace an earlier denial. Command-pattern denials become
-whole-tool denials. Unreadable, invalid, or unsupported permission shapes fail
-before launch; a nonempty native `allowedTools` list is currently unsupported.
-Permission input hashes are checked again immediately before launch. Concurrent
-native config changes during the subprocess remain outside this check.
-The supported catalog URL forms are canonical ASCII HTTP(S) endpoints. Exotic
-URL forms fail before launch rather than risk different native rule matching.
+Duet keeps all user and project tool denials, even if a later file
+would replace one. Command-pattern denials become
+whole-tool denials. Invalid or unreadable permissions block launch.
+Duet also rejects unsupported formats and nonempty `allowedTools` lists.
+
+Duet rechecks permission hashes immediately before launch. It cannot
+detect later changes while the agent runs. To keep URL rules consistent,
+Duet accepts only canonical ASCII HTTP(S) catalog endpoints.
 
 Duet requires a valid JSON response and a `sess_` ID. Later turns use that
 exact ID, never the latest session for a directory. A changed ID or malformed
-reply ends the turn. ZCode restores model selection from the saved session;
-Duet therefore persists the initial requested model/effort pin and refuses
-changes on resume. Start a fresh peer to select another model or effort.
+reply ends the turn. ZCode restores the saved selection.
 
-`--continue` preserves this pin. External sessions without a Duet selection
-pin are not accepted. State records requested settings; native runtime events
-are needed to verify actual model and reasoning use.
+Duet pins the initial model and effort, including on `--continue`.
+It rejects external sessions without that pin. Start a fresh peer
+to change either setting. Check native events for the actual settings.
 
 ## Verification
 

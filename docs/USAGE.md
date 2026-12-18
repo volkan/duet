@@ -1,9 +1,8 @@
-# duet — usage guide
+# Duet command-line guide
 
-Companion reference to the [README](../README.md). The README has the
-overview and quick start; this file has installation options, recipes, and the
-full reference: flag details, sandbox/network rules, worktree mode, output
-layout, `--status` mode, force prompt, and session memory.
+Start with a [read-only review](../README.md#review-only) or
+[review and fix](../README.md#review-and-fix). Use this guide to choose
+agents, set limits, and check the result.
 
 ## Contents
 
@@ -19,6 +18,7 @@ layout, `--status` mode, force prompt, and session memory.
 - [Review and fix with Codex only](#codex-only-review)
 - [Subagent policy](SUBAGENTS.md)
 - [CLI flags](#cli-flags)
+- [Central metrics](#central-metrics) and [finding reports](#finding-reports)
 - [Output layout and status mode](#output-layout-and-status-mode)
 - [How session memory works](#how-session-memory-works)
 - [Stop conditions and force prompt](#stop-conditions-and-force-prompt)
@@ -30,121 +30,47 @@ layout, `--status` mode, force prompt, and session memory.
 
 ## Installation
 
-Duet requires Python 3.9+ and the CLI tools for your selected agents, installed
-and authenticated. Follow the official
-[Claude Code setup](https://code.claude.com/docs/en/quickstart) and
-[Codex CLI setup](https://developers.openai.com/codex/cli#getting-started)
-guides for the default pairing. Install
-the `duet-cli` package with `pipx` to put the `duet` command on PATH:
-
-```bash
-pipx install duet-cli
-```
-
-Equivalent persistent options are `uv tool install duet-cli`,
-`python3 -m pip install --user duet-cli`, or `make install` from a clone.
-The package name is `duet-cli`; bare `duet` on PyPI is Google's async library.
-
-For YAML configs, install the optional extra: `pipx install 'duet-cli[yaml]'`,
-`uv tool install 'duet-cli[yaml]'`, or
-`python3 -m pip install --user 'duet-cli[yaml]'`. JSON configs work with the
-stdlib-only install.
-
-For a one-shot run without a persistent installation:
+[Install the CLI and sign in](INSTALLATION.md) for your chosen pair.
+For one run without installing `duet` on `PATH`, use `uvx`.
 
 ```bash
 uvx --from duet-cli duet --task "Fix the failing test" --cwd ~/code/myrepo
 ```
 
-This does not put `duet` on PATH. The `/duet` and `$duet` plugins need one of
-the persistent installations above; see [Plugin entry points](#plugin-entry-points).
-
-The [installation guide](INSTALLATION.md) covers prerequisites and the single
-shared skill for Claude Code, Codex, OpenCode, and ZCode.
+[Agent plugins](#plugin-entry-points) need a persistent install.
 
 ## Upgrade
 
-For a pipx CLI install and a shared skill installed with `npx skills`:
-
-```bash
-pipx upgrade duet-cli
-npx skills update duet --global
-```
-
-The CLI and skill are updated separately. Start a new agent session afterward.
-See [the upgrade guide](INSTALLATION.md#upgrade) for `uv`, `pip`, source
-checkouts, and native marketplace plugins.
+[Update the CLI and skill separately](INSTALLATION.md#upgrade).
+Start a new agent session after the update.
 
 ## Other ways to start
 
-Hand off an existing Claude conversation by session id — this is duet's founding workflow: plan with claude interactively, hand the plan to codex via duet, claude reviews each codex turn.
+Give Duet a task, resume a Claude session, or load a config file.
 
 ```bash
-# 1. Start the task in Claude interactively.
-claude
-> let's design a CSV-to-JSON converter in Go with table tests
-> /exit
+duet --task "Implement fizzbuzz in Go with tests" \
+  --lead claude:planner --partner codex:coder --cwd ~/code/scratch --turns 6
 
-# 2. Hand Claude's session id to duet. Codex picks up the next step,
-#    then duet passes Codex's reply back to Claude for review.
-./duet.py --resume-claude 106c1c57-ca42-473f-b2f1-1ea764f78c46 \
-          --partner codex:coder \
-          --cwd ~/code/csv2json \
-          --turns 4
+duet --resume-claude "$CLAUDE_SID" --partner codex:coder \
+  --cwd ~/code/csv2json --turns 4
+
+duet --config duet.example.yaml
 ```
 
-What you'll see (the silence + heartbeat is normal — claude `-p` is silent on stderr during the API call):
+Set `CLAUDE_SID` to the session ID from Claude Code. Duet extracts the
+latest message and hands it to Codex. To skip extraction, add
+`--kickoff "Implement step 1 and run tests."` Claude reviews the reply.
+During quiet periods, Duet prints a message every 20 seconds.
+Check [status](#--status-run_dir_or_id) from another terminal.
 
-```text
-[duet] run dir: runs/20260507-191155
-[duet] claude-lead resumes session 0ce8ad74-972f-4bce-a6cc-1d21a76528dd
-[duet] extracting latest message from claude session 0ce8ad74…
-[duet]   `claude -p` is silent on stderr during the API call; expect 30–120s.
-[duet]   from another terminal: duet --status 20260507-191155
-  │ [duet] still working… (20s; subprocess silent — typical for `claude -p`)
-  │ [duet] still working… (40s; subprocess silent — typical for `claude -p`)
+For YAML, install `'duet-cli[yaml]'`. Use `verify_cmd: "make test"`
+to [check each proposal](#stop-conditions-and-force-prompt).
 
---- Turn 1 :: codex-partner (codex/coder) [started 19:13:17] ---
-  │ … codex's live reasoning + tool calls stream here …
-```
-
-The `[duet] still working…` heartbeat fires every 20s when a subprocess goes quiet, so you'll know the run is alive even before the first turn banner prints. Pair with `duet --status <run_id>` from another terminal for a richer health view.
-
-Without a prior Claude session — give it a fresh task and let lead+partner roles drive:
-
-```bash
-./duet.py --task "Implement fizzbuzz in Go with tests" \
-          --lead claude:planner --partner codex:coder \
-          --cwd ~/code/scratch --turns 6
-```
-
-With an explicit first message (skips the "extract latest" call):
-
-```bash
-./duet.py --resume-claude <id> \
-          --kickoff "Now implement step 1 of the plan; run tests." \
-          --partner codex:coder
-```
-
-With a YAML config:
-
-```bash
-./duet.py --config duet.example.yaml
-```
-
-The same config can set a mechanical convergence gate:
-
-```yaml
-verify_cmd: "make test"
-```
-
-Roles ship with: `planner`, `coder`, `reviewer`, `triage-reviewer`. Override via `role_prompt` in YAML config to define new ones.
-The two reviewer roles ask the agent to test changed behavior with its own
-inputs. These include inputs that should fail, removed cases, and large inputs.
-When the reviewer cannot run a command, it asks its partner to run the check
-and paste the command and output.
-
----
+Built-in roles are `planner`, `coder`, `reviewer`, and `triage-reviewer`.
+Set `role_prompt` in the config to define a role. Both reviewer roles
+ask for tests with new, failing, removed, and large inputs. A reviewer
+who cannot run a check asks the other agent for the command and output.
 
 ## Drive duet from any tool, any folder
 
@@ -163,118 +89,61 @@ Published releases through 0.2.30 sent the brief directly to the opening peer on
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.
 Claude always receives the partner message through standard input. Duet uses
-a private temporary file for Claude system prompts over 64 KiB. Antigravity
-receives the combined prompt as a JSON event on standard input. ZCode uses one
+a private temporary file for Claude system prompts over 64 KiB.
+
+Antigravity receives the combined prompt as a JSON event on standard input. ZCode uses one
 native argument. Its size limit depends on the platform and environment. See
 [ZCode](ZCODE.md) for the error and available options.
 
-Canonical recipes:
+Run a task from a file, start a review, or send test output to the agents.
 
 ```bash
-# Read a task from a file, but operate on another project.
 duet --task @review-notes.md --cwd ~/workspace/project
-
-# Call Claude Code's real /review skill and let duet manage the loop.
 duet --recipe review --cwd ~/workspace/project
-
-# Let duet run the upstream tool itself from inside the target project.
 duet --task-from-cmd 'npm test 2>&1' --cwd ~/workspace/project
-
-# With the Claude Code /duet plugin installed, plain /duet runs /review.
-/duet
-
-# With the Codex plugin installed, invoke the packaged skill.
-$duet
-
-# Or pass a different upstream command.
-/duet 'npm test 2>&1' --turns 4
 ```
 
-When `--cwd` points at a different directory and `--runs-dir` is omitted, run artifacts land under that project at `.duet/runs/<run_id>/`. Pass `--runs-dir runs` to keep the legacy invocation-relative `runs/<run_id>/` layout.
+For a different `--cwd`, Duet stores the run in `<cwd>/.duet/runs/<run_id>/`.
+Use `--runs-dir runs` for `runs/` under the directory you started from.
+[Local metrics](#central-metrics) use a separate store.
 
-Raw run artifacts stay in this configured directory for compatibility and for
-agent access. Independently, enabled runs emit a sanitized numeric/configuration
-snapshot at `~/.duet/metrics/runs/<UUID>.json`; this central store does not use
-the `~/.duet/runs` legacy index or symlinks. See [Central metrics](#central-metrics)
-for collection, privacy, and refresh details.
+### Review an implementation
 
-### Real examples: review an implementation
-
-Use Codex as the reviewer and Claude as the coder when you want a high-effort
-review pass over recent implementation work:
+To have Codex review first and Claude apply fixes, put Codex in the
+partner slot. Give the lead the [worktree](#worktree-mode).
 
 ```bash
-duet --recap \
-     --task "Review the current main branch changes. Codex should act as reviewer: identify any blocking issues in the latest commit. Claude should act as coder: implement only the fixes Codex explicitly requests. Preserve project constraints and run make test before convergence." \
-     --lead claude:coder \
-     --partner codex:reviewer \
-     --reasoning max \
-     --worktree --worktree-for lead \
-     --turns 6
+duet --recap --lead claude:coder --partner codex:reviewer \
+  --reasoning max --worktree --worktree-for lead --turns 6 \
+  --task "Review the latest commit. Fix only confirmed blockers. Run make test."
 ```
 
-The partner agent speaks first in the loop, so this pairing has Codex open
-turn 1 with the review and Claude reply in turn 2 with the requested fixes.
-`--worktree-for lead` keeps the editable worktree under the coder (the lead).
-Do not add `--codex-fast` here. Codex is the reviewer, so the point of
-`--reasoning max` is to keep the review deep.
+A fresh worktree starts at committed `HEAD`. To include notes from an
+untracked file, replace `--task` and its value with the option below.
+Both agents get the text. The file itself stays in your checkout.
 
-If the review needs an untracked notes file too, seed the latest commit and the
-file contents into the task:
+```sh
+--task-from-cmd 'git show --stat --patch --no-ext-diff HEAD && printf "\n\n--- TODO.md ---\n" && cat TODO.md'
+```
+
+### Read a GitHub issue
+
+From the target repository, replace `304` with the issue number.
+Preview the setup without running `gh` or calling agents.
 
 ```bash
-duet --recap \
-     --task-from-cmd 'git show --stat --patch --no-ext-diff HEAD && printf "\n\n--- TODO.md ---\n" && cat TODO.md' \
-     --lead claude:coder \
-     --partner codex:reviewer \
-     --reasoning max \
-     --worktree --worktree-for lead \
-     --turns 6
+duet --dry-run --task-from-cmd 'gh issue view 304 --json number,title,state,body,comments' \
+  --partner codex:coder --worktree --require-worktree --turns 2
 ```
 
-That second command gives both agents the untracked file contents as context.
-The fresh worktree still starts from committed `HEAD`; commit the file first if
-the coder must edit it as a normal tracked file in the worktree.
+Use `--json` because a pager can leave `--comments` output empty.
+Inspect the issue and the [worktree settings](#worktree-mode) before
+removing `--dry-run`. The issue and comments provide context.
+They cannot authorize edits.
 
-### Concrete walkthrough: read a GitHub issue, fix the implementation
-
-**Dry-run first** (verify the recipe builds the right cmd; no agent calls):
-
-```bash
-duet --dry-run \
-     --task-from-cmd 'gh issue view 304 --repo Fluentra/fluentra-flutter --json number,title,state,body,comments' \
-     --cwd /Users/volkan.altan/workspace/fluentra/fluentra-flutter \
-     --partner codex:coder --worktree \
-     --turns 2
-```
-
-If that prints the run dir + faked agent replies cleanly, drop `--dry-run` and bump turns:
-
-```bash
-duet --task-from-cmd 'gh issue view 304 --repo Fluentra/fluentra-flutter --json number,title,state,body,comments' \
-     --cwd /Users/volkan.altan/workspace/fluentra/fluentra-flutter \
-     --partner codex:coder --worktree \
-     --reasoning high --turns 8
-```
-
-> ⚠ **Use `--json` here, not `--comments`.** `gh issue view --comments` routes its formatted output through `$PAGER` (often `less`), which produces *empty stdout* in a pipe — duet then fails fast with "task-from-cmd produced empty stdout". `gh ... --json field,…` skips the pager entirely. Codex and Claude both read JSON natively.
-
-What this does:
-
-1. Runs the `gh` command with cwd = the target project. The issue body + comments JSON becomes the kickoff text handed to codex.
-2. Creates a fresh git worktree at `<cwd>/.duet/runs/<run_id>/wt/` on branch `duet/<run_id>` so the fix is isolated from the working copy. (OpenCode v2 peers default to `~/.duet/worktrees/<cwd-slug>/<run_id>/` instead — see `--worktree-root` below.)
-3. codex reads the issue, explores the codebase, applies a minimal fix in the worktree, runs whatever quick checks make sense.
-4. claude (lead, planner role) sees the auto-appended worktree handoff block and diff each turn, then either flags issues or accepts Codex's convergence rationale with its own `LGTM rationale:` plus `<<<LGTM>>>`.
-5. Worktree is left intact at end. Merge / drop instructions printed on exit.
-
-To monitor from another terminal: `duet --status <cwd>/.duet/runs/<id>/`.
-
-To adapt:
-- Different issue: change the URL/number in `--task-from-cmd`.
-- Different project: change `--cwd`.
-- Edit main directly (no rollback isolation): drop `--worktree`. Risky; only do this if the repo is fully committed.
-- Need network for `gh`/`curl` inside codex's sandbox: codex's `workspace-write` blocks outbound network by default. The default `--partner codex:coder` doesn't pass the override. For configs that need it, prefer YAML (`extra_args: ["-c", "sandbox_workspace_write.network_access=true"]`); see [Codex sandbox and network access](#codex-sandbox-and-network-access).
-- Default `--turns` is 2 (one codex pass + one claude review). Bump to 6–10 for multi-step fixes; the `force>` prompt at the end of the loop lets you push more rounds without restarting.
+For a multi-step task, you can increase
+the turn limit and set `--reasoning high`. Check the
+[Codex network limits](#codex-sandbox-and-network-access) if the agent needs network access.
 
 ### More recipes
 
@@ -332,82 +201,29 @@ Stdin is cached so `--task @-` and `--kickoff @-` can coexist in the same invoca
 
 ## Plugin entry points
 
-### One shared skill
+Install [one shared skill](INSTALLATION.md#shared-skill) or a native plugin per host.
 
-Install the same `duet` skill for Claude Code, Codex, OpenCode, and ZCode:
+| Host | Shared skill | Optional command or plugin |
+|---|---|---|
+| Claude Code | `/duet` | [`/duet:duet`](CLAUDE_CODE_PLUGIN.md) |
+| Codex | `$duet` | [`$duet`](CODEX_PLUGIN.md) |
+| OpenCode | Ask for the `duet` skill | [`/duet`](OPENCODE_PLUGIN.md) |
+| ZCode | `/skill duet` | [`/duet`](ZCODE.md#host-shortcuts) |
 
-```bash
-npx skills add volkan/duet --skill duet --global \
-  --agent claude-code --agent codex --agent opencode --agent zcode
-```
+For a [review without edits](#review-only), name the target and two
+reviewers. The skill asks for a pair if you omit it.
+A bare invocation starts `duet --recipe review` with Claude Code and Codex.
+For fixes with Codex alone, ask for [`codex-review`](#codex-only-review).
 
-Choose **Symlink** to keep one canonical copy at `~/.agents/skills/duet`.
-The installer creates host-specific links as needed. Start a new session,
-then invoke `/duet` in Claude Code, `$duet` in Codex, or ask OpenCode or ZCode
-to use the `duet` skill. The [installation and upgrade guide](INSTALLATION.md)
-covers prerequisites, manual installation, updates, and migration.
+The skill creates a private `--run-info-file`, checks schema 1 and polls
+[run status](#--status-run_dir_or_id). Duet writes the file before the
+[Claude kickoff](#review-recipe-kickoff).
 
-The shared skill runs the `duet` CLI from PATH. A named change review defaults
-to read-only. The skill asks which peers to use if no pair is specified, and
-honors a named pair. For findings only, follow [Review only](#review-only).
-To review and fix with Codex in both roles, use
-the [`codex-review` recipe](#codex-only-review). For custom pairings, install
-the selected backends.
-
-A bare invocation uses the default recipe with authenticated Claude Code and
-Codex CLIs. The skill creates a private run-info path and runs this command.
-
-```bash
-duet --recipe review --run-info-file "$DUET_RUN_INFO"
-```
-
-The skill validates schema 1 in that file and polls
-`duet --status <run_dir> --json`. The run-info and initial state exist before
-the default `claude -p /review --model sonnet` kickoff starts.
-
-### Native marketplace options
-
-Both native marketplaces expose the same skill from `plugins/duet`.
-Choose either the shared installer above or a native plugin for each host.
-
-In Claude Code:
-
-```text
-/plugin marketplace add volkan/duet
-/plugin install duet@volkan-duet
-/reload-plugins
-```
-
-The native plugin uses `/duet:duet`. See the
-[Claude Code guide](CLAUDE_CODE_PLUGIN.md) for examples and plugin upgrades.
-
-For Codex, from a terminal:
-
-```bash
-codex plugin marketplace add volkan/duet
-codex plugin add duet@volkan-duet
-```
-
-Use `/path/to/duet` instead of `volkan/duet` for a local marketplace. If plugin
-installation reports `not found` while marketplace add reports
-`already added from a different source`, follow the reset reminder in the
-[Codex install checklist](CODEX_PLUGIN.md#install-checklist).
-Start a new Codex thread, then invoke `$duet`. See the
-[Codex guide](CODEX_PLUGIN.md) for examples and plugin upgrades.
-
-### OpenCode command option
-
-OpenCode discovers the shared skill natively. The optional `/duet` wrapper
-loads that skill through OpenCode's skill tool and forwards the user's
-arguments. See the [OpenCode guide](OPENCODE_PLUGIN.md) for the wrapper,
-non-interactive use, and migration from the old standalone command.
-
-Across all hosts, custom-command worktree defaults are conditional.
-`--no-worktree`, `--worktree-path`, and `--allow-worktree-fallback` suppress
-incompatible defaults. The skill inspects only Duet flags after the quoted
-upstream command and does not pre-add `--recap`, keeping `--no-recap` valid.
-
----
+For [custom commands](../plugins/duet/skills/duet/SKILL.md#upstream-command),
+only flags after the quoted command affect worktree defaults.
+`--no-worktree` disables both defaults. `--worktree-path` reuses a directory.
+`--allow-worktree-fallback` allows the run to continue if setup fails.
+The skill leaves recap unset so `--no-recap` remains valid.
 
 ## Real loop test
 
@@ -443,14 +259,12 @@ runs/test-loop/<suite-id>/
   results.tsv
 ```
 
-The suite is intentionally not part of `make test`: it launches real Claude
-and Codex turns, can take several minutes, and consumes model calls. Each
-scenario uses `--worktree --recap` and validates more than agent agreement:
-visible tests, hidden validators, unchanged `LOCKED.md`, clean host repo,
-recap/transcript parser consistency, no stale `turn-*.pid` files, and
-`duet --status` exit behavior.
+This suite uses real model calls and can take several minutes.
+Each scenario runs with `--worktree --recap`. It checks visible tests,
+hidden checks, `LOCKED.md`, and a clean source checkout. It compares
+the recap with the transcript and checks PID cleanup and status codes.
 
-Useful variants:
+Choose one variant to run from the checkout.
 
 ```bash
 # Run one scenario while iterating on the harness.
@@ -465,10 +279,9 @@ python3 scripts/duet_loop_e2e.py --reasoning low
 
 ### Loop-test any backend pairing
 
-The scenarios default to a Claude reviewer + Codex coder, but
-`--lead-backend` / `--partner-backend` / `--lead-model` / `--partner-model`
-retarget the *same* scenarios at any backend, and the suite then requires only
-the backends it actually uses (not always `claude` + `codex`):
+The default pair is a Claude reviewer and Codex coder. Set
+`--lead-backend`, `--partner-backend`, `--lead-model`, and `--partner-model`
+to test another pair. You need only the tools for that pair.
 
 ```bash
 # OpenCode v2 loop — big-pickle may be available without model credentials.
@@ -506,23 +319,16 @@ native `agy` binary and a local test endpoint without account credentials.
 workflow**. It installs the latest v2 CLI from the official `@opencode/cli`
 package and exercises both roles with `opencode/big-pickle`. See the
 [official installation instructions](https://opencode.ai/docs/).
-The canary detects upstream CLI, model-catalog, and live-loop drift. Each run
-has a 45-minute job limit, gives each model turn a 300-second timeout,
-summarizes `results.tsv`, and uploads the run artifact directory for 14 days
-even when S1 fails.
+The job allows 45 minutes and 300 seconds per turn. It summarizes
+`results.tsv` and keeps artifacts for 14 days, even on failure.
 
-A failed canary stays red so it is visible, but the workflow has no pull-request
-trigger and `OpenCode S1 canary` must not be configured as a required check.
-Model availability, rate limits, and nondeterminism can all cause transient
-failures: inspect the artifact and rerun the workflow before classifying a Duet
-regression. The canary complements the full manual `make loop-test` suite; it
-does not replace the backend-specific real-loop checks required for risky loop
-changes.
+The canary runs outside pull requests. Keep it out of required checks.
+Inspect failures and rerun before blaming Duet. Rate limits, model
+access, or different outputs can change the result. Run real tests
+for each affected backend as well.
 
-Do not run multiple loop-test sweeps concurrently. UUID-pinned Codex resume is
-parallelism-safe but the `--last` fallback path is still cwd-based; the harness
-isolates each fixture and worktree, but parallel sweeps add unnecessary
-ambiguity if any of them hit the fallback.
+Run one suite at a time. Codex's `--last` fallback can resume the
+wrong session if runs share a directory.
 
 ### Which tests to run for a change (testing policy)
 
@@ -546,29 +352,23 @@ silently skip the real loop and call the change verified.
 
 ## Same-backend peering
 
-The backend is the CLI Duet invokes; the model is a choice inside that CLI.
+A backend is the CLI that Duet runs. One CLI can use two models.
+Two Codex sessions can share a sign-in.
 
-The native [ZCode review backend](ZCODE.md) uses the connected account and
-a provider-qualified model ID. It supports read-only roles, requires
-standalone login initialization, and pins model/effort across resumes.
-ZCode as a skill host does not itself establish those prerequisites.
-Two Codex sessions can use different models with the same sign-in. A second
-CLI or a Claude account is not required for that pairing.
+[ZCode](ZCODE.md) supports read-only roles. Sign in to the standalone
+CLI and use a provider-qualified ID. The model and effort stay fixed
+on resume. Installing the host skill alone does not connect the account.
 
-New model versions need no Duet code change when the selected CLI accepts
-their ID. Duet has no model allowlist. The CLI, provider, and account decide
-whether a model is available. A catalog listing does not prove account access
-or execution. Saved model strings can be moving aliases. Claude aliases such
-as `opus` and `sonnet` can vary by provider, settings, and CLI version. Use
-`claude-opus-5-5` to request Opus 5.5. It does not prove provider execution.
-See [Claude model configuration](https://code.claude.com/docs/en/model-config)
-for provider aliases and CLI requirements. Opus 5.5 needs Claude Code v2.1.280+.
-See [model limits in metrics](METRICS.md#reading-comparisons-responsibly) for
-the difference between requested and CLI-reported models.
+Duet forwards new model IDs without an allowlist. Check the CLI,
+provider, and account for access. A catalog entry alone cannot prove
+which model ran. See [model limits in metrics](METRICS.md#reading-comparisons-responsibly).
+
+Claude aliases such as `opus` and `sonnet` can change with settings,
+provider, or CLI version. For Opus 5.5, request `claude-opus-5-5`
+with Claude Code v2.1.280+. See [Claude model configuration](https://code.claude.com/docs/en/model-config).
 
 Duet disables native subagent delegation so each peer does its own work.
-See the [subagent policy](SUBAGENTS.md) for backend controls, version requirements,
-and the limits of enforcing this through CLI launches.
+Check the [subagent policy](SUBAGENTS.md) for version requirements and limits.
 
 ### Antigravity peers
 
@@ -589,28 +389,29 @@ duet --lead codex:coder --partner agy:reviewer \
     git show --no-ext-diff --no-textconv HEAD'
 ```
 
-Use `--permission-mode plan` to select Antigravity's read-only tool profile
-(`--mode plan` plus `read_file`-only tools; CLI 1.5.25 logs a benign stderr
-warning about `--mode plan` with `--disable-slash-commands` while still
-applying plan-mode workspace scoping).
-Duet accepts `default`, `acceptEdits`, `plan`, and `bypassPermissions` for
-Antigravity. It rejects unknown values before launch.
-Give a plan-mode reviewer the patch or changed file paths. Duet supplies the
-peer's working directory for absolute file reads. In headless mode (tested on
-CLI 1.5.25), `read_file` permits normal files inside `--cwd`, explicit
-`--add-dir` roots (plus the other peer's derived worktree), and `$TMPDIR`
-(on macOS `/tmp` is outside `$TMPDIR`), while auto-denying symlinks that
-resolve outside allowed roots and protected paths such as `.env*` and `.git/*`
-(accounts without `auto` mode enforce the same workspace scope outside `plan`
-mode). Include short approved external excerpts in `--task @FILE`, or pass a
-narrow `--add-dir DIR` only when all receiving peers are authorized to access
-that directory. The regular profile includes editing and terminal tools. For
-headless shell checks, permit the required commands in Antigravity before
-launch. Whenever Antigravity reports any `denied_actions` in a headless turn,
-Duet stops the turn with `agent_error` (even if partial assistant text was
-emitted) without adopting a new session, writing a receipt, or counting an
-approval; inspect the `[duet] AGENT ERROR` block for the denied action counts
-and next steps. See the [subagent policy](SUBAGENTS.md).
+For read-only work, use `--permission-mode plan`. Duet requests
+`--mode plan` and only the `read_file` tool. CLI 1.5.25 warns about
+`--disable-slash-commands` with this mode but still limits file access.
+Duet also accepts `default`, `acceptEdits`, and `bypassPermissions`.
+Other values fail before launch.
+
+Give the reviewer a patch or file paths. Duet supplies the working
+directory. In CLI 1.5.25 headless tests, `read_file` allowed these paths.
+
+- Normal files under `--cwd`
+- Explicit `--add-dir` roots and the other agent's worktree
+- `$TMPDIR`, which excludes `/tmp` on macOS
+
+The tool denied links outside these roots and protected paths such
+as `.env*` and `.git/*`. Accounts without `auto` kept the same scope
+outside plan mode. Include approved excerpts with `--task @FILE`.
+Add a directory only if every receiving agent may read it.
+
+The regular profile allows edits and shell tools. Set command permissions
+before launch. Any reported `denied_actions` end the turn with `agent_error`.
+Duet accepts no partial reply, session, receipt, or approval.
+See `[duet] AGENT ERROR` for counts and the [subagent policy](SUBAGENTS.md)
+for tool limits.
 
 If you specify effort, Duet passes `low`, `medium`, `high`, `xhigh`, and
 `max` unchanged with `--effort`. The available levels depend on the
@@ -633,20 +434,18 @@ See [FINDINGS.md](FINDINGS.md) for what the report records.
 
 ### Codex-only review
 
-The `codex-review` recipe starts a Codex reviewer, then hands its findings to
-a Codex coder in a separate worktree. It reviews the latest committed `HEAD`,
-uses up to six turns, and writes recap and finding reports. There is no
-separate kickoff agent. Explicit task, model, turn, and worktree flags override
-the defaults. With only `--resume-codex`, the reviewer still starts with the
-default task and then hands its findings to the resumed coder. A custom seed
-combined with `--resume-codex`, or a resumed Claude lead, preserves the existing
-partner-first handoff. A custom seed without resume still starts the reviewer.
+Use `duet --recipe codex-review` to review the latest commit and fix
+confirmed issues. The Codex reviewer starts. A Codex coder works in
+a separate worktree. There is no separate kickoff. The recipe allows
+six turns and writes a recap and findings by default.
 
-Check `duet --help` for this recipe. If your installed release does not list
-it, use the current checkout as shown below or install that checkout with
-`make install`. The published 0.2.12 package predates this recipe.
+Explicit task, model, turn, and worktree options override the defaults.
+With `--resume-codex` alone, the reviewer still starts. The partner
+starts if you combine that flag with a custom seed or resume a Claude
+lead. A custom seed alone keeps the reviewer first.
 
-From this Duet checkout, select two models available to your account:
+Check `duet --help`. Version 0.2.12 predates this recipe. If needed,
+run `make install` or use the checkout with two available models.
 
 ```bash
 python3 duet.py --recipe codex-review --cwd /path/to/your/project \
@@ -674,26 +473,24 @@ for a Codex-only review without edits.
 
 ### Review recipe kickoff
 
-The `review` recipe builds its kickoff command from the final run settings.
-The command asks Claude for JSON output and adds the evidence rule that
-reviewers follow. If the kickoff cannot run a check, it must name the missing
-check in its findings so that the coder can run it. Duet requests permission
-mode `plan` when the run uses `plan`. In all other cases, including
-`acceptEdits` and `bypassPermissions`, it requests `default`. Duet only
-requests the mode. Your Claude Code settings and allow rules still decide
-which tools run.
+The `review` recipe starts with `claude -p /review --model sonnet`.
+An explicit Claude lead model applies to both the kickoff and review
+turns. A task, kickoff message, or custom command replaces this step.
 
-Duet reads the `result` text and the denied tool-call counts from the JSON.
-It discards the rest, including the session ID and tool input. An envelope that
-is not JSON, is not an object, has `is_error: true`, or has an empty `result`
-ends the run with `kickoff_error`. The `result` text has the same size limit as
-`--task`. The kickoff entry in `state.json` has `agent: "review-kickoff"` and
-`kind: "kickoff"`. Its `tool_denials` field records the counts for that kickoff
-when Claude reports them. Duet adds the denial note to the kickoff output.
-When that output is the opening brief, both fresh peers receive the note on
-their first turns. Duet treats custom `--task-from-cmd` output as plain text,
-including output that contains Claude JSON. The kickoff entry does not change
-loop turn numbers or `turns_used`.
+Duet asks Claude to name missing checks so the coder can run them.
+It requests `plan` for a plan run and `default` in all other modes.
+Claude's settings and allow rules still decide which tools run.
+
+Duet reads `result` and denied tool counts from a JSON object.
+It discards the session ID and tool inputs. Invalid JSON, a non-object,
+`is_error: true`, or a missing, empty, or oversized result gives
+`kickoff_error`. The size limit matches `--task`.
+
+In `state.json`, `agent: "review-kickoff"` and `kind: "kickoff"` mark
+this step. It does not count toward `turns_used`. If Claude reports
+denials, `tool_denials` stores counts and both fresh agents see the
+note with the brief. Custom `--task-from-cmd` output stays plain text,
+even if it contains JSON.
 
 ### Other pairings
 
@@ -734,12 +531,9 @@ peer does not, duet exits immediately because the legacy
 peer's session. `--worktree` or `--worktree-for lead` gives one peer a separate
 cwd, so the fallback remains isolated.
 
-For a ready-to-run same-backend workflow, see
-`examples/codex-test-fix.yaml`: it captures failing `make test` output, has a
-Codex planner diagnose the failure, and lets a Codex coder fix it in a
-worktree gated by `verify_cmd`.
-
----
+[codex-test-fix.yaml](../examples/codex-test-fix.yaml) sends failing
+`make test` output to a Codex planner. A Codex coder works in a
+worktree with `verify_cmd`.
 
 ## CLI flags
 
@@ -806,85 +600,31 @@ worktree gated by `verify_cmd`.
 
 ## Central metrics
 
-Central metrics are standalone, local snapshots for comparing runs on one
-machine. Collection is enabled by default unless `DUET_METRICS=0`; configure
-`metrics_enabled: false` or pass `--no-metrics` to opt out. A run may be
-classified with `--metrics-kind live|test` (or YAML `metrics_kind:`), with
-`live` as the default. `--dry-run` is always classified separately.
-`DUET_METRICS=0` overrides config files and saved `--continue` settings, even
-when they contain `metrics_enabled: true`.
+Duet saves [local metrics](METRICS.md) by default in
+`~/.duet/metrics/runs/<UUID>.json`. Snapshots exclude task text, paths,
+credentials, and replies. Use `--no-metrics` for one run or
+`metrics_enabled: false` in config.
 
-The snapshot is written best effort to `~/.duet/metrics/runs/<UUID>.json` using
-an atomic replace. It contains the duet version, bounded backend CLI version
-probes, role, requested model, CLI-reported model when available, reasoning
-requested/effective/backend values and transport, fast-mode effects, turn
-budget, timing fields, per-turn prompt transport, prompt/output/handoff byte counts, and optional
-provider-reported token and USD cost data. Missing values remain unknown and
-are accompanied by coverage information. Codex remains on its current text
-transport: absent actual-model, token, and cost metadata stays unknown. Duet
-never guesses prices or converts bytes to token counts.
+`DUET_METRICS=0` overrides config
+and saved settings. Use `--metrics-kind test` for trials.
+Duet counts dry runs separately.
 
-Snapshots contain no raw task, repository or folder name, filesystem paths,
-prompts, errors, command text, session IDs, or credentials. A stable locally
-salted opaque working-context identifier can group runs on the same machine;
-it is not proof of a unique repository or anonymous user. A home-directory
-permission or storage failure warns and does not fail the agent run.
-
-`duet --stats` reads only the central snapshot directory. `--stats --json`
-prints schema `duet.metrics.report`, grouping observations by duet/backend
-versions, requested and reported models, reasoning values, roles, subagent
-policy, and paired agent profiles. Missing historical subagent policies stay
-unknown. It reports timing, verification, provider-usage coverage, and
-skipped malformed, unreadable, unknown-schema, or duplicate snapshots.
-Overflowing cost totals become `null` in JSON and `unknown (overflow)` in the
-human report; timing medians use arithmetic that avoids overflow.
-Legacy imports are counted separately and excluded from default live
-performance groups. Dry-run, test, unknown-kind, and incomplete snapshots are
-also excluded from those groups. Agreement between agents is an outcome signal
-and does not establish correctness; these observations are not a controlled
-vendor benchmark, and provider usage scopes may differ.
-
-`--stats --refresh` explicitly imports older discoverable states without
-running commands or editing source run directories. Without a path it scans
-the default roots and known home index; `--stats --refresh PATH` scans the
-specified runs root. Imports are deduplicated. Historic version, budget, and
-live-versus-dry classification remain unknown when the old state cannot prove
-them.
-Refresh also recovers missing or stale metrics from new-format states, without
-replacing a newer snapshot. The imported count includes recovered updates.
-Invalid imported timestamps become unknown without aborting the refresh.
-
-See [docs/METRICS.md](METRICS.md) for the snapshot fields and limitations.
+Run `duet --stats` for a summary or add `--json` for structured output.
+Use [`--stats --refresh`](METRICS.md#reporting-and-refresh) to import
+old runs or recover missing snapshots. Missing values stay unknown.
+These records alone cannot establish correctness or rank providers.
 
 ## Finding reports
 
-The review recipe enables local finding reports; other runs opt in with
-`--finding-reports` or `finding_reports: true` in config. Each successful turn
-can publish stable claim IDs, supported/refuted/unresolved agent assessments,
-cited evidence, and objections. `duet --report RUN` rebuilds the report from
-saved state without running commands. Private claim text stays in the run
-directory, outside central metrics. Missing structured output remains visible.
-When a turn recorded denied tool calls, `review.md` names the agent and its
-total in an "Execution limits" line. The `review` recipe kickoff appears there
-as `review-kickoff`.
+Both review recipes write `review.md`. For other runs, use
+`--finding-reports` or `finding_reports: true`. Run `duet --report RUN`
+to see claims, evidence, denied tools, and unresolved objections.
+The report separates agent assessments from checks Duet ran.
 
-Each unresolved finding carries a reason: `single_assessment` (only one agent
-assessed it), `disputed` (one supported it and the other refuted it), or `open`
-(both assessed it and at least one still marks it unresolved). The report and
-`--report --json` show the reason and the count per reason. When a run ends
-with unresolved findings, the `[duet] finding report:` line shows these counts
-and a second line prints a `duet --continue RUN_DIR --runs-dir RUNS_DIR --resolve ID ...`
-command with the real, shell-quoted run directory, its parent as `RUNS_DIR`, and
-at most five IDs. See
-[FINDINGS.md](FINDINGS.md) for the schema and limits.
-
-`duet --continue RUN --resolve L1` preserves inherited IDs and focuses a new,
-two-turn run on an unresolved finding. The original run and stop reason remain
-unchanged; ordinary convergence, timeout, and force controls still apply.
-`--feedback RUN --usefulness useful --decision corrected_comment` records an
-optional human outcome, with only fixed-choice labels eligible for central
-aggregation. See [FINDINGS.md](FINDINGS.md) for the schema, limitations, and
-all feedback choices.
+[Continue unresolved findings](FINDINGS.md#continue-an-unresolved-finding)
+with `--continue RUN --resolve ID`. The new run defaults to two turns.
+For the report schema and optional `--feedback` labels, see
+[Finding reports](FINDINGS.md).
 
 ## Output layout and status mode
 
@@ -916,21 +656,17 @@ runs/                                       # or <cwd>/.duet/runs/ for foreign -
     #                                            peers keep theirs at ~/.duet/worktrees/<cwd-slug>/<run_id>/)
 ```
 
-The files above are the raw, agent-accessible run artifacts. They remain under
-the configured `--runs-dir`; central metrics snapshots live independently at
-`~/.duet/metrics/runs/` and are not symlinks into this tree.
+Agents can access these files under `--runs-dir`.
+[Central metrics](#central-metrics) use a separate directory.
 
 When `--task-from-cmd` is used, `turn-00-kickoff.pid` exists while it runs and
 `turn-00-kickoff.stderr.log` preserves diagnostics. If `--run-info-file` is
 set, that separate caller-owned JSON file points to this run before kickoff.
 The raw shell command is never written to launch metadata or `state.json`.
 
-The per-turn `*.stderr.log` files record the stderr that Duet captures from
-each peer, including Codex reasoning summaries, tool calls, and Claude
-progress messages. If the terminal cannot keep up, the live view can skip
-output. Read the log for the captured stderr. After the peer exits, Duet
-waits up to 250 ms for inherited output. It then captures any bytes still
-queued in the pipes before closing them.
+Read `*.stderr.log` if the terminal skips output. It captures progress,
+tool calls, and Codex reasoning summaries. After exit, Duet waits up
+to 250 ms for inherited output and drains queued bytes.
 
 `turn-00-extract-*` is the optional Claude seed-extraction call.
 `turn-NN-forced-*` is a human-forced post-loop turn. When a timeout or
@@ -953,13 +689,9 @@ Use `duet --status` for the run result.
 
 ### Recap view
 
-`--recap` replaces the verbose live `│` stderr mirror with one compact block per completed turn. While a turn is running, duet redraws a single line like:
-
-```text
-Turn 01 | codex-partner (coder) · running [00:14]
-```
-
-When the turn finishes, that line is replaced with the turn summary:
+`--recap` replaces live stderr with a timer and a summary for each turn.
+Duet saves the summaries in `recap.md` beside the full `transcript.md`.
+Duet never feeds the recap back to the agents.
 
 ```text
 Turn 01 | codex-partner (coder) · 18s · 2.1KB · 87 lines
@@ -968,47 +700,19 @@ FILES:  duet.py, docs/USAGE.md, README.md, scripts/smoke.sh
 STATUS: ready-for-review · convergence: no
 ```
 
-duet also writes `recap.md` next to `transcript.md`. The sidecar starts with the run dir, mode, and transcript path, then appends one Markdown block per turn. The full agent prose remains in `transcript.md`; `recap.md` is for humans only and is never fed back into agent prompts. Recap runs record `recap_path` in `state.json`, and `duet --status <run>` prints the recap path whenever `recap.md` is present.
+Duet asks agents for a one-sentence recap, file paths or `none`, and
+a status. Valid states are `planning`, `implementing`, `reviewing`,
+`requesting-changes`, `ready-for-review`, and `converged`.
+A `·` marks a value Duet inferred from a missing or invalid field.
 
-In recap mode, duet asks each agent to begin every reply with:
-
-```text
-RECAP: <one short sentence describing what you produced this turn>
-FILES: <comma-separated paths you touched or referenced, or "none">
-STATUS: <one of: planning | implementing | reviewing | requesting-changes | ready-for-review | converged>
-```
-
-If an agent omits or mangles a header, duet derives a fallback from the reply. Fallback values are prefixed with `·` in `recap.md`, so `FILES: · duet.py` means duet inferred the file path instead of reading an agent-emitted `FILES:` header. Use `recap.md` to scan what each turn produced, `transcript.md` to read the full conversation, and `turn-*.stderr.log` to inspect the underlying CLI progress stream.
-
-`--dry-run --recap` validates the flag path, prints the recap banner, initializes `transcript.md` / `recap.md`, and exits without synthetic turn blocks.
-
-`state.json` includes both agents' session ids, rolling worktree metadata, and
-enough turn history for `--continue` to pick the next speaker:
-
-```bash
-duet --continue runs/<ts> \
-     --turns 4
-```
-
-`--continue` writes a fresh run directory; it does not mutate the old
-transcript/state. If the old run used worktree mode, the new run reuses that
-worktree path instead of creating a new branch. For runs created before
-worktree metadata was persisted in rolling `state.json`, duet also checks for
-the conventional `<run>/wt/` directory. Use `--task` or `--kickoff` to append
-human guidance to the generated continuation prompt. Use `--task-from-cmd` to
-append labeled command output as task data.
-
-Duet picks the next speaker from loop and forced turns. If no loop turn ran,
-Duet uses the saved opening slot, including lead-first runs of `codex-review`.
-For an older Codex run without a saved session ID, Duet needs a successful
-loop or forced turn from that peer before it can infer a resume handle.
+Check `recap_path` in `state.json` or use `duet --status RUN` to find the file.
+`--dry-run --recap` creates both files without simulated turns.
 
 ### `--status RUN_DIR_OR_ID`
 
-A one-shot health probe of any run. Read-only, suitable for cron / external pollers / Linear bots / tmux status lines. Accepts:
-
-- a **path** (absolute or relative): `duet --status runs/20260506-194122/`
-- a **bare run id** like `20260507-082801` — auto-resolved against the same default search paths as `--list` (`./runs/`, `./.duet/runs/`, `~/.duet/runs/*/`). The natural pairing: `duet --list` to scan, copy the id, `duet --status <id>` to drill in.
+Read run status by path (`duet --status runs/20260506-194122/`)
+or ID (`duet --status 20260507-082801`). IDs use the same search
+paths as [`--list`](#--list-path).
 
 For automation, always add `--json`. Schema version 1 has these top-level keys:
 
@@ -1021,39 +725,32 @@ last_completed_turn, last_timeout, tool_denials, artifacts, error
 `kind` is `duet.status`; paths are absolute, timestamps are UTC RFC 3339, and
 unavailable values are `null`. Phases are `kickoff_pending`,
 `kickoff_running`, `turn_running`, `between_turns`, `awaiting_force`,
-`finished`, or `unknown`. The document is curated: it never includes task
-prompts, kickoff/verify shell commands, credentials, agent `extra_args`, or raw
-state/history errors. Treat `schema_version`, not an exact `duet_version`, as
-the compatibility boundary. `health` is `terminal`, `running`, `stuck`, or
-`error`; `artifacts` contains `state`, `transcript`, `recap`, and `worktree`.
-`per_turn_timeout` is the sanitized positive-integer budget saved for the run.
-During a live turn, `active_turn.budget_seconds` repeats that budget and
-`active_turn.remaining_seconds` reports the budget minus elapsed time, clamped
-at zero. All three fields are `null` when saved state contains a missing or
-invalid budget; status never performs arithmetic on the raw state value.
-`turns_used` counts loop and forced turns after the peer call ends.
-Seed extraction and forced turns enter `turn_running` after the resume check passes.
-The prompt between forced turns uses `awaiting_force`.
-`last_completed_turn.finished_reason` is that turn's sanitized outcome or
-`null`. `last_timeout` uses the same sanitized turn shape and retains the most
-recent timeout even when `--on-turn-timeout continue` absorbs it and a later
-partner turn completes. Neither field exposes the saved error or raw history.
-`tool_denials` is the number of tool calls that the backend denied in
-successful loop and forced turns and in the `review` recipe kickoff. Seed
-extraction is not counted. During turn 1, `last_completed_turn` can be the
-kickoff entry. `last_completed_turn` and `last_timeout` each have
-their own `tool_denials` count; `active_turn` has none. In state that Duet
-writes, `last_timeout.tool_denials` is always `null`, because a failed or
-timed-out call records nothing. The total counts only
-turns whose backend reports denials on completed turns (Claude, plus an
-Antigravity turn that explicitly returns an empty `denied_actions` list;
-nonempty Antigravity denials stop with `agent_error` and record nothing on the
-failed turn), so `0` does not cover Codex or other backends. The value is
-`null` when no turn recorded the field, for example with other backends,
-Antigravity clean turns that omit `denied_actions`, dry runs, or older Claude
-CLIs. A value above zero means that some checks that needed the denied tools
-did not run. Status never shows tool names, commands, or tool input. Invalid
-saved values become `null`.
+`finished`, or `unknown`. Status omits prompts, commands, credentials, `extra_args`, and raw errors.
+Use `schema_version` for compatibility. The following fields explain
+what happened.
+
+| Field | Meaning |
+|---|---|
+| `health` | `terminal`, `running`, `stuck`, or `error` |
+| `artifacts` | `state`, `transcript`, `recap`, and `worktree` paths |
+| `per_turn_timeout` | Saved positive integer budget. A missing or invalid value makes all three budget fields `null`. |
+| `active_turn` | `budget_seconds` repeats the timeout. `remaining_seconds` subtracts elapsed time and stops at zero. No denial count. |
+| `turns_used` | Loop and forced turns whose agent calls ended |
+| `last_completed_turn` | Includes `finished_reason` or `null` and the turn's denial count. During turn 1 this can be the kickoff. |
+| `last_timeout` | Most recent timeout even after a later turn succeeds. Failed turns record no denials, so `tool_denials` is `null`. |
+
+Seed extraction and forced turns enter `turn_running` after the resume
+check. Between forced turns, the phase is `awaiting_force`.
+
+`tool_denials` counts reported denials in successful loop turns, forced
+turns, and the `review` kickoff. It excludes seed extraction.
+A positive count means some checks could not run. Status shows no
+tool names or inputs.
+
+Claude can report counts. Antigravity records zero for an explicit
+empty `denied_actions` list. A nonempty list ends the turn with
+`agent_error`. Zero says nothing about agents that omit this field,
+including Codex. Missing or invalid counts give `null`.
 
 The matching launch handoff is written by `--run-info-file FILE` with
 `schema_version: 1`, `kind: duet.run`, `duet_version`, `run_id`, absolute
@@ -1083,7 +780,9 @@ Exit codes:
 | `2` | stuck/crashed — no `.pid` file, no `finished_reason`, AND duet's recorded PID is gone or the PID has been recycled by an unrelated process |
 | `3` | `--status` itself errored (bad path, malformed `state.json`) |
 
-The exit-1 vs exit-2 distinction relies on `state.json["duet_pid"]` plus a cmdline check (`/proc/<pid>/cmdline` on Linux, `ps -o command=` on macOS/BSD). Runs from before the `duet_pid` field shipped fall through to a conservative exit-2 with a one-line note.
+To distinguish exits 1 and 2, Duet checks `duet_pid` against the
+command line (`/proc/<pid>/cmdline` on Linux, `ps -o command=` on macOS
+or BSD). Older runs without that field return 2 with a note.
 
 ### `--stop RUN_DIR_OR_ID`
 
@@ -1098,56 +797,54 @@ sends `SIGTERM` to the exact supervisor PID. That supervisor terminates only
 its tracked active child process group. It then records
 `finished_reason=force_stop`.
 
-Both forms fail closed. Duet refuses an invalid PID, PID 1, a stale PID, a
-terminal run, a reused PID, a foreign process, or a run without saved
-process-start identity. A bare run ID that exists under multiple roots is also
-refused. Pass an explicit path for that case. Duet also refuses when the
-platform cannot prove the start identity. The command never uses `pkill`,
-`killall`, process-name matching, or a broad supervisor process group.
+Duet checks the saved process ID and start time. It refuses PID 1,
+invalid, stale, reused, or foreign IDs, finished runs, and uncertain
+identities. For an ambiguous run ID, supply a path. Duet never signals
+all processes by name or a whole supervisor group.
 
-Stop exit codes are `0` when the request was sent, `2` when identity or run
-state made the stop unsafe, and `3` for lookup or unreadable-state errors.
-After exit `0`, poll `duet --status <run> --json` until the run is terminal.
-There is one TTY limitation. A signal does not reliably wake the blocking
-`force>` input on all platforms. If status remains `awaiting_force`, press
-Enter in the original duet terminal or close its stdin. Duet then records
-`force_stop`. `--immediate` has the same limitation at this prompt because no
-child process is active.
+Exit `0` means Duet sent the request. Exit `2` means a stop was unsafe.
+Exit `3` means Duet could not find or read the run.
+
+After exit `0`, poll `duet --status RUN --json` until the run ends.
+A signal may leave `force>` waiting even with `--immediate`.
+For `awaiting_force`, press Enter in the original terminal or close
+its input. Duet then records `force_stop`.
 
 ### `--list [PATH]`
 
-Multi-row companion to `--status`. With no path, `--list` scans the three places duet writes runs (`./runs/`, `./.duet/runs/`, `~/.duet/runs/*/`) and prints one row per run dir, newest first. With an explicit path, it scans only that directory.
+Run `duet --list` to see recent runs first. It scans `./runs/`,
+`./.duet/runs/`, and `~/.duet/runs/*/`. Supply a path to scan
+only that directory. Use `duet --status RUN` for details.
 
-```bash
-$ duet --list
-      run id           status          turns  activity  dir
-      ---------------  --------------  -----  --------  ---
-  ✅   20260507-082801  converged       2      3h ago    /Users/.../runs/20260507-082801
-  🟢   20260507-180412  in-flight       1      4s ago    /Users/.../.duet/runs/20260507-180412
-  ⚠   20260506-234519  stuck (no pid)  1      18h ago   /Users/.../runs/20260506-234519
-
-  3 run(s). Per-run health: duet --status <run-id>
-```
-
-Status emoji map: ✅ converged · ⏰ max_turns · 🔴 force_stop · ⏱ timeout · ⚠ agent_error / revision_changed / crashed / stuck · 🟢 running (in-flight or between turns) · ❓ unknown. Same vocabulary as `--status`, packed for the table column. The "activity" column is the most-recent mtime across `state.json`, `turn-*.pid`, and `turn-*.stderr.log`.
-
-`duet --cwd /other/project …` records its run under `/other/project/.duet/runs/<id>/`, but it also drops a symlink at `~/.duet/runs/<cwd-slug>/<run_id>/` so the run is visible to `duet --list` (and `duet --status <run_id>`) from any cwd. Runs surfaced via both the cwd-relative path and the home-index symlink show as one row (deduped on resolved real path); the cwd-relative path wins for display because that's usually the more informative one. Runs created before this index existed get backfilled the first time `--list` walks their dir — idempotent and silent.
-
-Use `--list` to triage ("which runs are still alive?") and `--status <run-id>` to drill into one specifically.
-
----
+Activity uses the latest change to `state.json`, `turn-*.pid`,
+or `turn-*.stderr.log`. Duet links other projects' runs under
+`~/.duet/runs/<cwd-slug>/<run_id>/`. Listing old directories adds
+missing links. A run appears once, with its local path when available.
 
 ## How session memory works
 
-- **Resume flag placement**: `--resume-claude` and `--resume-codex` normalize the run into the corresponding handoff workflow instead of depending on whichever slot the flags happened to use. Claude resume is normalized to `claude-lead` because duet asks Claude for the latest message before the loop. Codex resume is normalized to `codex-partner`, retaining its prior context. The recipe determines speaking order as described under [Codex-only review](#codex-only-review). If the backend was already in that conventional slot, duet preserves its role; if duet has to move/create it, the slot default role is used (`planner` for lead, `coder` for partner). Model selection stays with the declared agent before normalization; see [`--lead-model` and `--partner-model`](#cli-flags).
-- **Claude**: each call uses `claude -p ... --model <model> --output-format json` and sends the message on standard input. With the default Claude lead, an omitted model defaults to `sonnet`, including with `--resume-claude`. Pass `--lead-model <model>` to change that default. Explicit CLI or YAML model selections stay with their declared agents when slots move. Resumed calls also add `--resume <session_id>`. We capture `session_id` from the JSON wrapper and reuse it. In a fresh run with two new sessions, both peers receive the opening brief as described above. Later turns receive the latest handoff. Claude keeps its thread in its session.
-- **Codex**: first call is `codex exec`. Duet then scans Codex's stderr for a `session id: <uuid>` line and persists the UUID to both the live `Agent` and `state.json`. Subsequent calls are `codex exec resume <uuid>` when a UUID was captured (parallel Codex sessions sharing the cwd are safe in this mode — Codex looks the session up by id, not recency). When no UUID was captured (older Codex builds, parser regressions, or continuing an older run that pre-dates UUID parsing), duet falls back to `codex exec resume --last` in the same `--cd`, which is keyed on "most recent in cwd". **In the `--last` fallback mode, don't run other codex sessions in that cwd while a duet is running** — they'd compete for recency. For `codex`/`codex` peers sharing one effective cwd, duet is stricter: Duet rejects a cwd-keyed resume before the call. If a first call returns a reply without a UUID, Duet saves the reply for diagnosis and records `setup_error`. The unsafe session handle is discarded. `--worktree` gives one duet Codex peer its own cwd; in fallback mode a parallel Codex session inside that same worktree can still race.
-- **Gemini**: each call uses `gemini -p ... --output-format json`, and resumes with `gemini --resume <session_id> -p ...`. Duet requires JSON output with `session_id`; if the installed Gemini CLI omits it, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
-- **Antigravity**: Duet reads the conversation UUID and reply from a successful JSON stream result. Use `--continue` with the original plan setting and the local receipt Duet stores under `~/.duet/agy-sessions/`. A dry run creates no receipt. Start a fresh run if the receipt is missing or if you need to change the plan setting.
-- **Copilot**: each call uses `copilot -p ... --output-format json`, and resumes with `copilot --resume=<session_id> -p ...`. Duet reads the final `result.sessionId` from Copilot's JSONL stream and persists it to the live `Agent` and `state.json`. If the installed Copilot CLI omits `sessionId`, returns malformed JSONL, or reports a nonzero `result.exitCode`, duet stops with `agent_error` because it cannot preserve multi-turn memory safely.
-- **OpenCode**: each call uses `opencode run --format json` (v1 adds `--dir <cwd>`; v2 adds `--standalone` and takes the project from the process cwd), and resumes with `opencode run -s <sessionID> ...`. Duet reads the top-level `sessionID` from OpenCode's JSONL event stream and persists it; the id is stable across turns (OpenCode does not rotate it), so resume is robustly id-keyed and two OpenCode agents can safely share one cwd. **`opencode run` exits 0 even when the model or a tool errors** — the failure is an `{"type":"error"}` event in the stream — so duet inspects the events and stops with `agent_error` on an error event or a missing `sessionID` rather than forwarding a broken reply.
+`--resume-claude` puts Claude in the lead slot. `--resume-codex` puts
+Codex in the partner slot.
 
----
+An agent already in that slot keeps its role.
+Moved or new agents use `planner` for lead and `coder` for partner.
+Models stay with their agents. See [speaking order](#codex-only-review).
+
+| Backend | How Duet resumes the session |
+|---|---|
+| Claude | Reads `session_id` from JSON and passes `--resume <session_id>`. Messages use standard input. The default model is `sonnet`. |
+| Codex | Reads `session id: <uuid>` from stderr, saves it in `state.json` and uses `codex exec resume <uuid>`. |
+| Gemini | Uses `--resume <session_id>`. Missing JSON `session_id` ends the turn with `agent_error`. |
+| Antigravity | Reuses the conversation UUID and plan setting with a [local receipt](SUBAGENTS.md#antigravity). Dry runs create none. |
+| Copilot | Uses `--resume=<session_id>` from `result.sessionId`. Invalid JSON lines, a missing ID, or nonzero `result.exitCode` cause `agent_error`. |
+| OpenCode | Uses `run -s <sessionID>` with the stable top-level ID. A missing ID or error event causes `agent_error` even with exit code 0. |
+| ZCode | Keeps the [session ID, model, and effort](ZCODE.md#session-and-safety-contract). |
+
+Without a Codex UUID, `codex exec resume --last` uses the latest
+session in that directory. Avoid other Codex sessions there, even
+inside a worktree. Two Codex agents sharing a directory require UUIDs.
+If either lacks one, Duet records `setup_error`. It keeps the reply
+for diagnosis and drops the unsafe handle.
 
 ## Stop conditions and force prompt
 
@@ -1180,45 +877,43 @@ After any normal exit, if stdin is a TTY:
 force>
 ```
 
-Press Enter to accept; type anything to inject a synthetic human-feedback turn and force the next agent in rotation to respond. The forced prompt includes the previous agent reply plus your feedback, so the next agent can review the existing work and appended worktree handoff block without you pasting the transcript back in. Then it asks again. Each forced turn is preserved in the transcript marked `human — force-feedback` and `<agent> — forced`.
-If Duet refuses the resume before the peer call, the transcript preserves the feedback and records the refusal under `<agent> — setup_error`.
+Press Enter to finish or type feedback to force another turn.
+The next agent receives your feedback and the previous reply with
+any worktree handoff. The prompt then returns. The transcript marks
+`human — force-feedback` and `<agent> — forced`. If Duet refuses
+resume, it keeps the feedback and records `<agent> — setup_error`.
 
-A convergence proposal needs `<<<LGTM>>>` on its own line and an
-`LGTM rationale:` or `Rationale:`. Both must be outside fenced code.
-Duet accepts convergence after different agents approve the same candidate
-revision in consecutive turns. An ordinary reply or failed verification
-breaks the pair. A valid approval on a changed revision starts a new pair.
-Duet checks the revision again after the final handoff and any force prompt.
-This check also runs in noninteractive sessions.
+An approval needs `<<<LGTM>>>` on its own line and an `LGTM rationale:`
+or `Rationale:`. Both must be outside fenced code.
 
-The candidate comes from the selected worktree, or from `--cwd` when there
-is no worktree. Duet computes a SHA-256 fingerprint over file paths, file
-contents, executable bits, symbolic link targets, and directories. In Git, the
-fingerprint covers tracked and non-ignored untracked files in that directory,
-submodule directories, and untracked embedded repositories. The scan uses the
-candidate checkout's index even when another Git command launched Duet.
-If a directory replaces a deleted regular file, only its Git-visible children count.
-Outside Git, or when Git ignores the candidate directory itself, it covers the
-whole directory contents. Duet excludes Git metadata and its own run files.
+Both agents must approve the same revision on consecutive turns.
+An ordinary reply or failed check breaks the pair. An approval of
+a new revision starts a new pair. Duet rechecks after the last handoff
+and any force prompt, even in noninteractive runs.
 
-If Duet cannot hash part of the candidate, it ignores the approval. It adds
-a note that names the path and the cause. Examples are a directory that Git
-cannot open and a file type that Duet cannot hash, such as a FIFO. Make the
-path readable or remove it. In Git, you can also ignore the directory. The
-note goes to the transcript and the next agent prompt. `state.json` does not
-store it.
+Duet fingerprints the chosen worktree or `--cwd` with SHA-256.
+It includes paths, contents, executable bits, link targets, and directories.
 
-A forced turn can pair with the last automatic turn's valid approval if
-both apply to the same revision. If the candidate changes, the two agents
-must approve the new revision. A continued run starts with a fresh pair.
+In Git, Duet uses the candidate checkout's index. It scans tracked files
+and untracked files that Git does not ignore. It also covers submodule
+directories and untracked nested repositories. If a directory replaces
+a deleted file, only its Git-visible children count.
 
-Agent agreement can include code that neither agent ran. For example, Duet's
-default permission mode for Claude, `acceptEdits`, can deny the Bash tool in
-`claude -p`.
-The prompts ask each agent to name the checks that either agent ran. Each
-check needs who ran it, its command, and its result. A claim that depends on a
-check with no command and result in the conversation is unverified.
-Duet cannot confirm that an agent followed these instructions.
+Outside Git or inside an ignored candidate directory, Duet scans all
+contents. It always excludes Git metadata and its own run files.
+
+If a path is unreadable or has an unsupported type such as a FIFO,
+Duet ignores the approval. The transcript and next prompt name the
+path and cause. Duet omits this note from `state.json`. Make the
+path readable or exclude it from the candidate when appropriate.
+
+A forced turn can complete the last automatic turn's approval pair
+on the same revision. A continued run needs two fresh approvals.
+
+Agents can agree without running the code. For example, Claude's
+`acceptEdits` can deny Bash in `claude -p`. Duet asks who ran each
+check, which command they used, and what it returned. Treat claims
+without that evidence as unverified.
 
 When Claude reports denied tool calls in a turn, Duet appends one note to that
 reply. The note goes to the transcript and to the partner's next message:
@@ -1229,10 +924,11 @@ reply. The note goes to the transcript and to the partner's next message:
 
 The note never blocks convergence. Duet detects convergence on the agent's own
 reply text, before it adds the note. `state.json` stores only tool names and
-counts for each turn, never tool input. Antigravity behaves differently in
-headless mode: because `agy` aborts a turn immediately on denial, Duet treats
-any nonempty `denied_actions` list as a failed turn (`agent_error`) instead of
-accepting truncated text or an approval.
+counts for each turn, never tool input.
+
+Antigravity stops at the first denial in headless mode.
+Duet rejects partial replies and approvals. A nonempty `denied_actions`
+list ends the turn with `agent_error`.
 
 After a non-dry run that ends with `converged` or `converged_after_force`,
 Duet prints this line:
@@ -1246,71 +942,36 @@ run total and says that the claims that need those tools are unverified. The
 total counts successful loop and forced turns and the `review` recipe kickoff,
 but not seed extraction. Dry runs print neither note.
 
-With `--verify-cmd`, Duet runs the command only when the reply contains a
-convergence proposal. The approval counts when the command exits 0 and the
-candidate fingerprint is the same before and after it runs. A nonzero exit,
-timeout, or execution error breaks the pair. Duet adds a capped verification
-failure block to the transcript and the next agent prompt.
-If the command changes the candidate, Duet ignores the approval. The note
-lists up to five added, removed, or changed paths, then `+N more`. The command
-must leave the candidate unchanged. In Git, ignore the files it writes.
-Outside Git, write them outside the candidate. If Duet cannot compute the
-fingerprint, the note names the path and the cause instead. A successful
-command still records exit code 0 and a `[duet verify passed]` block.
-Repeated rejected approvals can reach the `--turns` limit. `--dry-run`
-simulates convergence and shows the configured command without executing it.
+`--verify-cmd` runs only on a proposed approval. The command must exit 0
+and leave the candidate unchanged. A failure, timeout, or execution
+error breaks the pair. Duet adds a bounded failure report to the
+transcript and next prompt.
 
-While duet is at the `force>` prompt, `duet --status RUN_DIR` from another terminal returns exit 1 with `state: between turns / awaiting force> prompt`.
+A passing check can still change files and invalidate the approval.
+Duet keeps exit code 0 and `[duet verify passed]`. It lists up to five
+changed paths and `+N more`, or the path and cause of a hashing failure.
+Ignore generated output in Git or write it outside the candidate.
 
----
+Repeated rejections can exhaust `--turns`. A dry run shows the command
+and simulates agreement without running it. At `force>`, `--status`
+returns 1 while it waits for input.
 
 ## Codex sandbox and network access
 
-Backend safety flags are adapter-specific. `--sandbox` is sent only to Codex.
-`--permission-mode` is sent to Claude as-is; for Gemini, duet maps
-`default -> --approval-mode default`, `acceptEdits -> --approval-mode auto_edit`,
-`plan -> --approval-mode plan`, and `bypassPermissions -> --approval-mode yolo`.
-Gemini extra roots from `--add-dir` / `add_dirs:` are emitted as
-`--include-directories`. Antigravity receives `--add-dir` for extra roots.
-Use Antigravity's `plan` mode to omit editing and terminal tools. Otherwise
-Antigravity applies its native permission settings. Duet rejects Antigravity
-`extra_args`. Copilot receives `--add-dir` for extra roots and runs
-in non-interactive mode with `--allow-all-tools`; use Copilot `extra_args` for
-additional `--deny-tool`, URL, or path policy. OpenCode permissions are
-likewise native: duet runs `opencode run --auto` so
-tool-using turns don't hang, scopes the project with `--dir <cwd>` on CLI v1
-(v2 takes the project from the process cwd), and has no
-`add_dirs:` equivalent (OpenCode operates on the whole project); use
-OpenCode `extra_args` for narrower tool/permission policy. A `#variant`
-suffix in `model:` is rejected for OpenCode; set `reasoning_effort` or
-`--reasoning` instead (duet owns the model#variant suffix on v2). Duet sets
-`subagent_depth: 0` (top-level on v1; `experimental.subagent_depth` plus a
-`subagent` permissions deny on v2) and checks the native config before each
-turn — on v2 through `--standalone`, the only path where the inline override
-reaches config. The v2 check rejects any source that allows or asks for
-`subagent` or `task`, including action patterns with `*` and `?`.
-It checks top-level and agent-scoped rules, including legacy permission maps.
-Other pattern characters are literal, and action matching is case-sensitive.
-A v2 peer running in Duet's worktree also carries an `external_directory` deny
-for OpenCode's native external-directory requests. These controls do not provide an operating system sandbox.
-If managed settings override the policy or the check fails, the peer does not start.
-Remote `--attach` and the old permission-bypass flag are incompatible with the
-[subagent policy](SUBAGENTS.md).
+Only Codex uses `--sandbox`. Choose the narrowest mode for your task.
 
-duet runs Codex with `--sandbox workspace-write` by default (configurable via `--sandbox` / YAML `sandbox:`). That sandbox **blocks outbound network by default** as a security feature — DNS, HTTPS, anything. So `gh`, `curl`, `npm install`, `pip install`, web APIs, etc. all fail from inside codex turns unless you opt in. Symptom looks like:
+| Mode | Access |
+|---|---|
+| `read-only` | Read files without network access |
+| `workspace-write` (default) | Write in the workspace. Outbound network access is off by default. |
+| `danger-full-access` | Unrestricted filesystem and network access |
 
-```
-error connecting to api.github.com
-check your internet connection or https://githubstatus.com
-```
+Codex `exec resume` rejects `--sandbox`. Duet reapplies the saved or
+overridden mode with `-c sandbox_mode="<mode>"` on every resumed turn.
 
-Codex's `exec resume` subcommand does not accept the `--sandbox` flag. On every
-resumed Codex turn, duet therefore reasserts the selected policy with the
-supported `-c sandbox_mode="<mode>"` override. This applies both a sandbox
-restored by `--continue` and a fresh `--sandbox` override instead of silently
-falling back to Codex's invocation or user-config default.
-
-To enable network for a run, pass codex this config override via the codex agent's `extra_args` in your YAML:
+A command such as `gh` can fail with `error connecting to api.github.com`
+when the sandbox blocks network access. To allow it for a Codex agent,
+set `extra_args` on that agent.
 
 ```yaml
 agents:
@@ -1320,55 +981,58 @@ agents:
     extra_args: ["-c", "sandbox_workspace_write.network_access=true"]
 ```
 
-`duet.example.yaml` ships with this on. Remove the entry to keep strict network isolation (e.g. for analysis-only or air-gapped runs).
+[duet.example.yaml](../duet.example.yaml) enables network access.
+Remove that entry to keep the default network restriction.
 
-The other two sandbox modes:
+### Permissions for other tools
 
-- **`read-only`** — read-only filesystem, no network. Good for review/analysis runs.
-- **`danger-full-access`** — filesystem + network unrestricted. Rarely the right choice when `workspace-write + network_access=true` covers the same surface but keeps writes scoped.
+| Tool | Permissions |
+|---|---|
+| Claude | Receives `--permission-mode` directly. |
+| Gemini | Maps `default`, `acceptEdits`, `plan`, and `bypassPermissions` to `default`, `auto_edit`, `plan`, and `yolo`. Uses `--include-directories` for extra roots. |
+| Antigravity | [Plan mode](#antigravity-peers) omits edits and shell tools. Other modes use native settings. Supports `--add-dir` but rejects `extra_args`. |
+| Copilot | Uses `--allow-all-tools` and `--add-dir`. Set `extra_args` for `--deny-tool`, URL, and path limits. |
+| OpenCode | Uses `--auto`, with `--dir` on v1 or the process directory and `--standalone` on v2. No `--add-dir` equivalent. Use `extra_args` for narrower rules. |
+| ZCode | [Read-only roles](ZCODE.md#native-review-peer) require native MCP off. |
 
-Source: [`[sandbox_workspace_write] network_access`](https://github.com/openai/codex) in codex-rs.
+See the [subagent policy](SUBAGENTS.md) for native checks and their limits.
+OpenCode v2 also denies external directories for worktree agents.
+Set [OpenCode effort](OPENCODE_PLUGIN.md#opencode-peer-models) separately from the model.
 
 ### Codex fast mode
 
-`--codex-fast` (CLI) or `codex_fast: true` (YAML) pins **codex coder turns** in this run to `model_reasoning_effort=low` and adds `model_reasoning_summary=concise`. It overrides `--reasoning` and per-agent `reasoning_effort` for `codex:coder` agents only — Claude turns and non-coder codex agents (planner, reviewer, custom roles) keep whatever effort you set. Fast mode uses `low`, not `minimal`, because current Codex tool-enabled runs reject `minimal` effort.
+Use `--reasoning high --codex-fast` for a high-effort planner and
+a low-effort Codex coder. `--codex-fast` or `codex_fast: true` sets
+`model_reasoning_effort=low` and `model_reasoning_summary=concise`
+only for `codex:coder`. These override global and per-agent effort.
+Tool-enabled Codex runs can reject `minimal`.
 
-`--no-codex-fast` is the explicit off switch. It overrides `codex_fast: true`
-from a YAML/JSON config and disables fast mode restored by `--continue`.
-
-This role scoping is deliberate: it stops `--reasoning max --codex-fast --lead codex:planner` from silently running the planner at low effort. If no codex agent has role `coder` in your run, duet prints a `WARNING` to stderr and treats `--codex-fast` as a no-op. If only some codex agents are coders, duet prints a `note:` listing the non-coder codex agents that keep their normal effort.
-
-Escape hatch: if you really want fast on a non-coder codex role, set per-agent `reasoning_effort: low` in YAML for that agent.
-
-Use it when:
-
-- You want a cheap/snappy implementation pass and let the Claude planner do the heavy thinking. `--reasoning high --codex-fast` with the default `claude:planner + codex:coder` is the canonical combo.
-- You're iterating on a tight feedback loop and don't need codex to deliberate over every change.
-
-Skip it when the codex side is the one doing the careful reasoning (e.g. `codex:reviewer` reading a long diff, or `codex:planner` driving the work).
-
----
+Duet warns if no Codex coder exists and lists other Codex agents that
+keep their settings. For a different role, set `reasoning_effort: low`
+in its config. Use `--no-codex-fast` to override config or saved state.
 
 ## Worktree mode
 
-`--worktree` creates a git worktree on a fresh `duet/<run_id>` branch and runs the partner there. The lead keeps editing the original repo (or, with `--worktree-for lead`, you flip it). After every worktree-agent turn duet appends a handoff block and diff to that agent's reply, so the other agent sees what actually changed — not just what the worktree agent claims changed.
+`--worktree` gives the partner a separate checkout on `duet/<run_id>`.
+The lead stays in the original checkout. Use `--worktree-for lead`
+to switch them.
 
-By itself, `--worktree` preserves the legacy warning + same-repo fallback when
-setup fails. Add `--require-worktree` to fail closed with a durable
-`setup_error`; the `review` recipe enables this strict mode. Use
-`--allow-worktree-fallback` only when same-repo edits are acceptable.
+**If setup fails, `--worktree` alone allows edits in the original checkout.**
+Add `--require-worktree` to stop with `setup_error`. Both review recipes
+require a worktree by default. Use `--allow-worktree-fallback` only if
+you accept edits in the original checkout.
 
-The handoff block names the exact worktree path and branch, warns that the receiving agent's current cwd may be a clean checkout, and gives project-agnostic review commands:
+After each worktree turn, Duet sends the other agent the path, branch,
+and status. It includes a diff summary, a truncated patch, and previews
+of untracked text files. Set `WORKTREE` to the path in that message.
 
 ```bash
-git -C <worktree-path> status --short
-git -C <worktree-path> diff HEAD
+git -C "$WORKTREE" status --short
+git -C "$WORKTREE" diff HEAD
 ```
 
-Project-specific test commands belong in `CLAUDE.md` / `README` — the handoff stays generic so it works in any project. The diff section then includes `git status --short` + `git diff --stat` + truncated `git diff HEAD`, plus fenced previews of untracked text files.
-
-Duet takes the candidate revision from the selected worktree. It runs
-`--verify-cmd` in the same directory. Without a worktree, both use `--cwd`.
+Duet fingerprints the worktree and runs `--verify-cmd` there.
+Without a worktree, both operations use `--cwd`.
 
 ### Access to the worktree from the other agent
 
@@ -1400,212 +1064,108 @@ own permission checks.
 
 ### Where the worktree lives
 
-By default the worktree lands at `<runs_dir>/<run_id>/wt/`, beside the run's `transcript.md` and `state.json`.
-OpenCode v2 peers receive an independent `git clone` at `~/.duet/worktrees/<cwd-slug>/<run_id>/`, on branch `duet/<run_id>`.
-OpenCode v2 can resolve linked worktrees to the main checkout, as verified on v2.2.5.
-The clone starts at the source checkout's committed `HEAD`, including when the source is a linked worktree.
-When `--cwd` names a subdirectory, Duet clones its repository root and starts the peer at the clone root.
-The other peer keeps the requested `--cwd`. Merge with `git fetch <clone> <branch> && git merge FETCH_HEAD`.
-Duet prints a clone drop hint only during the invocation that created it. Two reasons for the default:
+Linked worktrees use `<runs_dir>/<run_id>/wt/` beside the transcript
+and state. This keeps them away from temporary file cleanup.
 
-1. **Durability.** OS temp-dir cleaners (`periodic` on macOS, `systemd-tmpfiles` on Linux, reboot-time `/tmp` wipes on some distros) can erase a worktree mid-run on long duets. Living under `runs/` survives all of that.
-2. **Forensics.** Coming back a week later, the transcript, state, and the actual code state of that run sit in one folder.
+OpenCode v2 can resolve a linked worktree to the main checkout
+(tested on v2.2.5). Duet gives it an independent clone at
+`~/.duet/worktrees/<cwd-slug>/<run_id>/`. The clone starts at the
+source checkout's committed `HEAD`, even for a linked source.
+If `--cwd` names a subdirectory, the agent starts at the clone root.
+The other agent keeps `--cwd`.
 
-To override, use `--worktree-root PATH`. The worktree lands at `<PATH>/<run_id>/`. Use separate roots when different repositories can share a run ID. Existing destinations fail setup. Pass `/tmp` (or `$TMPDIR`) if you want the old throwaway-temp behavior.
+Set `--worktree-root PATH` to use `<PATH>/<run_id>/`. Temporary roots
+such as `/tmp` can disappear. Different paths can produce the same
+shortened name. Use separate roots to avoid collisions. Setup fails
+if the destination exists.
 
-Duet keeps any existing `<runs_dir>/.gitignore`. Otherwise, it creates one
-with `*` to keep run artifacts out of `git status`. Duet skips creation if
-`<runs_dir>` is or contains `--cwd` or a reused worktree.
+Duet preserves an existing `<runs_dir>/.gitignore`. Otherwise it writes
+`*` unless the runs directory equals or contains the project or a reused worktree.
 
 ### Cleanup
 
-`state.json` records `worktree_kind` as `clone` or `linked`, or `null` when unknown.
-`owned_worktree_path` records the path eligible for a drop hint, or `null`.
-`--continue` never restores clone ownership, even with `--trust-state`.
-Linked ownership can survive continuation when Git confirms repository membership and the saved `duet/` branch.
-The same checks apply to legacy linked states without ownership fields.
-An explicit `--worktree-path` clears ownership, even for the same path.
-Supplied paths receive no drop hint. Cleanup hints quote shell arguments and do not probe the backend CLI.
-The default clone slug comes from the source checkout root.
-Normalization and truncation can give different roots the same slug. Existing destinations fail setup.
+Duet leaves the worktree in place and prints review and merge commands.
+For an independent clone, use `git fetch <clone> <branch> && git merge FETCH_HEAD`
+after reviewing and committing the changes you want.
 
-The worktree is **not deleted** when duet exits — you'll see merge / drop instructions printed at the end:
+`state.json` records `worktree_kind` as `clone`, `linked`, or `null`.
+`owned_worktree_path` identifies the path eligible for a removal command.
+Duet quotes the arguments without calling the backend.
 
-```
-[duet] worktree left intact at runs/20260506-202021/wt (branch duet/20260506-202021).
-        review: git -C runs/20260506-202021/wt diff HEAD
-        merge:  git -C /your/repo merge duet/20260506-202021
-        drop:   git -C /your/repo worktree remove runs/20260506-202021/wt && git -C /your/repo branch -D duet/20260506-202021
-```
-
-If `--cwd` is not a Git repository, ordinary runs warn and fall back to same-repo mode.
-`--require-worktree`, including both review recipes, stops with `setup_error` instead.
-
----
+- A clone gets a removal command only in the run that created it.
+  Even `--trust-state` cannot restore ownership.
+- For a linked worktree, Git must confirm the repository and saved
+  `duet/` branch. This also applies to older runs.
+- An explicit `--worktree-path` clears ownership, even for the same path.
+  Duet prints no removal command for it.
 
 ## After a run finishes
 
-When duet exits — converged, max-turns, force-stopped, timed out, hit an agent error, or you Ctrl-C'd — the run dir is preserved at `<runs_dir>/<run_id>/`. Three things to do, usually in order:
+### Inspect the result
 
-### 1. See what happened
-
-```bash
-# Health summary (works on a bare run id from anywhere on PATH)
-duet --status 20260507-191155
-
-# Compact turn-by-turn recap, when the run used --recap
-less <runs_dir>/20260507-191155/recap.md
-
-# Full transcript: every agent turn, the kickoff seed, the auto-appended diffs
-less <runs_dir>/20260507-191155/transcript.md
-
-# Codex's live reasoning trace (often huge — multi-MB on heavy turns)
-less <runs_dir>/20260507-191155/turn-01-codex-partner.stderr.log
-
-# Or scan all your runs at once
-duet --list
-```
-
-### 2. Apply, iterate, or discard the changes
-
-#### Fastest finalize: let claude commit, push, and open the PR
-
-When both agents approved the same revision with rationale-backed
-`<<<LGTM>>>` turns, claude already has the full diff and the spec in its
-session context — it reviewed every turn. Convergence is pair agreement, not
-an independent review. Before you merge, review the final diff in a fresh
-context and run its checks. Check `tool_denials` in `duet --status RUN --json`
-too. The
-quickest way to land the work is to resume claude interactively and just
-ask:
+Use `duet --list` to find the run. Set `RUN` to its directory.
+Check the stop reason and `tool_denials` even when both agents agree.
 
 ```bash
-CLAUDE_SID=$(jq -r '.agents[] | select(.backend=="claude") | .session_id' \
-                 <runs_dir>/<id>/state.json)
-claude --resume "$CLAUDE_SID"
-
-> If needed, create a topic branch first. Commit the changes from our duet
-> with a clear message that summarises what we did, push the branch, and open
-> a PR against main with a description that links back to the spec we agreed
-> on. Follow docs/AGENT_WORKFLOW.md; do not push directly to main or master.
+duet --status "$RUN" --json
+jq '{worktree, worktree_branch, finished_reason}' "$RUN/state.json"
 ```
 
-claude already knows the spec, exactly what codex changed (it reviewed the
-auto-appended diff each turn), and the convergence verdict. With `gh` on
-PATH it'll typically run something like:
+Read `recap.md` for a summary if enabled, `transcript.md` for full turns,
+and `turn-*.stderr.log` for tool output. [Review findings](FINDINGS.md)
+in `review.md`. Check the final diff in a fresh context and run tests
+before merging.
+
+### Review changes
+
+- **With a worktree**, use the path in `state.json`. Run
+  `git -C "$WORKTREE" status --short` and `git -C "$WORKTREE" diff HEAD`
+  with `WORKTREE` set to that path. Inspect untracked files too.
+  A merge takes only committed changes. Save any edits you want to keep
+  before using the [merge or cleanup commands](#cleanup).
+- **Without a worktree**, agents can edit your checkout directly.
+  Inspect `git status --short`, `git diff`, and `git diff --cached`.
+  Use `git add -p` to select changes. Restoring the whole checkout
+  can discard unrelated work.
+
+To resume Claude for a handoff, find the correct agent's `session_id`
+in `state.json` and run `claude --resume "$CLAUDE_SID"` with that ID.
+For this repository, follow the [branch and pull request workflow](AGENT_WORKFLOW.md).
+
+### Continue a run
 
 ```bash
-git add -A
-git commit -m "<concise summary based on the spec>"
-git push -u origin HEAD
-gh pr create --fill --base main
+duet --continue "$RUN" --turns 4
 ```
 
-Use this shortcut when:
-- Both agents approved the same revision in rationale-backed `<<<LGTM>>>` turns.
-- You're fine with claude composing the message + PR description.
-- You'll skim the resulting commit / PR but don't need to micro-stage.
-- The final merge will still happen through the PR after all required checks
-  pass; follow `docs/AGENT_WORKFLOW.md` and do not use this shortcut to push
-  directly to `main`.
+Use a run directory or ID. Duet creates a new run with `continue_from`
+and leaves the old transcript and state intact. It restores sessions,
+roles, and [saved settings](#output-layout-and-status-mode). Both agents
+must approve again. To turn off saved fast mode, use `--no-codex-fast`.
 
-Skip it and use Case A/B below when:
-- You want to read the diff carefully and decide hunk-by-hunk.
-- You want to split codex's work across multiple commits.
-- You're targeting a non-default base branch, a draft PR, or specific
-  labels/reviewers/assignees.
+Duet selects the next speaker from loop and forced turns. If neither
+ran, it uses the saved opening slot. It reuses the saved worktree
+or checks `<run>/wt/` for older runs. Use `--worktree-for lead` or
+`--worktree-for partner` to change who works there.
 
-#### Manual review path
+Supply at most one new input. Use `--task` or `--kickoff` for
+instructions and `--task-from-cmd` for command output.
 
-There are two manual cases — figure out which one you're in by reading `state.json`'s `worktree` field:
+**Inspect `state.json` before using `--trust-state`.** Agents may have
+had write access. Duet requires trust to replay saved `verify_cmd`,
+agent `extra_args`, nonempty `add_dirs`, or permissions outside the
+following values.
 
-```bash
-jq '{worktree, worktree_branch, finished_reason}' <runs_dir>/<id>/state.json
-```
+| Setting | Values restored without extra trust |
+|---|---|
+| Sandbox | `read-only`, `workspace-write` |
+| Permission mode | `default`, `acceptEdits`, `plan` |
 
-#### Case A — `worktree: <some-path>` (you ran with `--worktree`)
+You can override saved values with `--verify-cmd`, `--sandbox`,
+`--permission-mode`, or `--add-dir`.
 
-Codex edited a fresh `duet/<run_id>` branch in that worktree. Your working copy is untouched. From the host repo:
-
-```bash
-cd <project>
-
-# Review
-git -C <runs_dir>/<id>/wt diff main
-
-# Pick one:
-git merge duet/<id>                           # accept — fast-forward or merge commit
-git branch -D duet/<id>                       # reject — branch is gone
-
-# Either way, clean up the worktree:
-git worktree remove <runs_dir>/<id>/wt
-
-# duet prints the exact merge/drop commands at end-of-run; copy them.
-```
-
-This is non-destructive — your working copy never sees codex's edits unless you `git merge`.
-
-#### Case B — `worktree: null` (you ran without `--worktree`)
-
-Codex edited the working copy directly. Changes are sitting uncommitted in your repo.
-
-```bash
-cd <project>
-
-# Review
-git status --short
-git diff                          # full unified diff
-git diff --stat                   # one-line per file
-
-# Pick one:
-git add -A && git commit -m "duet: …"   # keep everything
-git restore .                            # discard everything
-git add -p                               # selective (interactive)
-```
-
-> ⚠ Quick tip: case B is a destructive default. If you change your mind after `git restore`, codex's edits are gone (the run dir's transcript still has them, but you'd be re-applying by hand). For any non-trivial run, prefer `--worktree` so "rejection" is just `git branch -D`.
-
-### 3. Continue the conversation (optional)
-
-The shortest path is `--continue`. It reads the prior `state.json`, restores
-the same agent names/roles/session ids, restores saved run knobs such as
-`sentinel`, `sandbox`, `permission_mode`, `add_dirs`, `reasoning`, `codex_fast`,
-`per_turn_timeout`, and `on_turn_timeout`, reuses the saved worktree when
-present, and starts with the agent who should speak next:
-
-```bash
-RUN=<runs_dir>/20260507-191155
-
-duet --continue "$RUN" \
-     --turns 4
-```
-
-Notes:
-- The argument accepts the same path-or-bare-id forms as `--status`.
-- Pass at most one of `--task`, `--kickoff`, and `--task-from-cmd`. The first two supply human guidance. The command supplies task data.
-- Continuation creates a new run directory whose `state.json` includes `continue_from`. Both agents must approve the candidate in the new run.
-- If the old run used worktree mode, duet reuses that worktree. To override which agent owns it, pass `--worktree-for lead` or `--worktree-for partner`.
-- `state.json` is inside the run directory and may have been writable during the original run. `--continue` refuses to replay a saved `verify_cmd`, agent `extra_args`, non-empty `add_dirs`, `danger-full-access`/unknown sandbox, or `bypassPermissions`/unknown permission mode unless you pass `--trust-state` after inspecting that file. Safe saved values (`read-only`/`workspace-write` and `default`/`acceptEdits`/`plan`) still restore normally. Fresh `--verify-cmd`, `--sandbox`, `--permission-mode`, or `--add-dir` values count as explicit user overrides.
-- Pass `--no-codex-fast` when you want to disable a saved `codex_fast: true` value for the continued run.
-- Don't run other Codex sessions in the relevant cwd/worktree between runs if the prior run's `state.json` has no Codex `session_id` (i.e. it pre-dates UUID parsing or never managed to capture one) — that continuation will fall back to `codex exec resume --last`, which is cwd-based. When a UUID was captured, continuation pins to it and parallel Codex sessions in the same cwd are safe.
-
-You can also drop into a single agent without duet:
-
-```bash
-# Talk to claude alone, full context preserved
-claude --resume "$CLAUDE_SID"
-
-# Or hand codex a one-off in the same cwd. Prefer the captured session id
-# from state.json so it isn't ambiguous which codex session you're resuming;
-# fall back to `--last` for older runs that didn't capture one.
-CODEX_SID=$(jq -r '.agents[] | select(.backend=="codex") | .session_id // empty' \
-    runs/<id>/state.json)
-( cd <project> && \
-  if [ -n "$CODEX_SID" ] && [ "$CODEX_SID" != "codex-current" ]; then \
-    codex exec resume "$CODEX_SID" \
-        "Now also write a unit test for the new error path."; \
-  else \
-    codex exec resume --last \
-        "Now also write a unit test for the new error path."; \
-  fi )
-```
+For Codex, prefer `codex exec resume "$CODEX_SID"` with the saved UUID.
+For old runs without a saved ID, Duet needs a successful loop or forced
+turn to recover the session. If it must use `--last`, another session
+in the same directory can change which one resumes.
+See [session memory](#how-session-memory-works).
