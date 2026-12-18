@@ -3,7 +3,7 @@
 The Codex plugin installs the `duet` skill. It does not install Duet or backend
 binaries. The skill shells out to the `duet` CLI on your PATH.
 
-The marketplace also lists [Duet for ChatGPT](CHATGPT_PLUGIN.md). Choose that
+The marketplace also lists [Duet (`duet-chatgpt`)](CHATGPT_PLUGIN.md). Choose that
 separate package for ChatGPT Work's native peers. It requires the ChatGPT
 host and does not run in Codex.
 

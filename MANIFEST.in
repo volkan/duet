@@ -7,5 +7,5 @@ include scripts/check_skill_security.py
 include plugins/duet-chatgpt/plugin.json
 include plugins/duet-chatgpt/LICENSE
 recursive-include plugins/duet-chatgpt/skills *.md *.py
-recursive-include packaging/duet-chatgpt *.json *.png
+recursive-include packaging/duet-chatgpt *.json *.png *.md *.py
 global-exclude *.py[cod]

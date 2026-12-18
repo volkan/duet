@@ -115,18 +115,18 @@ class TestChatGPTControl(unittest.TestCase):
             "<<<LGTM>>>\nLGTM rationale: All checks pass and the result meets the task.\n",
             "LGTM rationale: a" + " " * 50 + "b\n<<<LGTM>>>\n",
             "LGTM rationale: " + " " * 50 + "\n<<<LGTM>>>\n",
-            "- **Rationale**: All checks pass and the result meets the task.\n <<<LGTM>>> \n",
+            "**Rationale**: All checks pass and the result meets the task.\n <<<LGTM>>> \n",
         ]
         for text in cases:
             with self.subTest(text=text):
                 self.assertEqual(control.proposes_agreement(text), duet.convergence_proposed(text, "<<<LGTM>>>"))
 
     def test_terminal_reasons_reject_later_records(self):
-        for reason in ("max_turns", "error", "timeout", "user_stop"):
+        for reason in ("max_turns", "error", "timeout", "user_stop", "capability_unavailable"):
             with self.subTest(reason=reason):
                 self.run = self.root / reason
                 self.initialize(turns=2)
-                if reason == "user_stop":
+                if reason in ("user_stop", "capability_unavailable"):
                     self.invoke("stop", "--reason", reason)
                 elif reason == "max_turns":
                     self.record(1, reply="Changes requested.")
@@ -135,6 +135,9 @@ class TestChatGPTControl(unittest.TestCase):
                     self.record(1, reply="private-failure-marker", outcome=reason)
                 expected = "peer_error" if reason == "error" else reason
                 self.assertEqual(self.state()["finished_reason"], expected)
+                if reason != "max_turns":
+                    result = self.invoke("stop", "--reason", "verification_failed")
+                    self.assertEqual(json.loads(result)["finished_reason"], expected)
                 before = (self.run / "state.json").read_bytes()
                 self.record(len(self.state()["history"]) + 1, expected=2)
                 self.assertEqual((self.run / "state.json").read_bytes(), before)
@@ -157,16 +160,74 @@ class TestChatGPTControl(unittest.TestCase):
         self.assertTrue(control.proposes_agreement("Checks inspected.\n\n" + APPROVAL))
         self.assertTrue(control.proposes_agreement("<<<LGTM>>>\n\n" + APPROVAL))
 
-    def test_verification_failure_invalidates_terminal_convergence(self):
-        self.initialize()
-        self.record(1)
-        self.record(2)
-        self.invoke("stop", "--reason", "verification_failed")
-        self.assertEqual(self.state()["finished_reason"], "verification_failed")
-        self.assertEqual(len(self.state()["history"]), 2)
-        self.record(3, expected=2)
-        self.invoke("stop", "--reason", "user_stop")
-        self.assertEqual(self.state()["finished_reason"], "verification_failed")
+    def test_fenced_and_list_examples_cannot_converge(self):
+        cases = {
+            "backtick-info": "```markdown\n```text\n\n" + APPROVAL,
+            "tilde-info": "~~~markdown\n~~~text\n\n" + APPROVAL,
+            "indented-closer": "```markdown\n    ```\n\n" + APPROVAL,
+            "tabbed-closer": "```markdown\n\t```\n\n" + APPROVAL,
+            "short-closer": "````markdown\n```\n\n" + APPROVAL,
+            "bullet-rationale": "- **Rationale**: All checks pass and the result meets the task.\n <<<LGTM>>> \n",
+            "list-paragraph": "1. Example only.\n\n   " + APPROVAL.replace("\n", "\n   "),
+            "list-lazy-continuation": "- Example only.\nMore example text.\n\n  " + APPROVAL.replace("\n", "\n  "),
+            "list-nested-fence": "- Example only.\n  ```text\n  example\n  ```\n\n  "
+                                + APPROVAL.replace("\n", "\n  "),
+            "number-in-paragraph": "Here is the output:\n2. Example\n   ```text\n\n" + APPROVAL,
+            "setext-heading": "Example\n-\n  ~~~text\n\n" + APPROVAL,
+            "empty-list-ended": "-\n\n  ```text\n\n" + APPROVAL,
+            "empty-numbered-item": "2.\n \n   ~~~text\n\n" + APPROVAL,
+            "after-nested-fence": "- Example\n  ```text\n  test\n  ```\nNote\n  ```text\n\n" + APPROVAL,
+            "dedent-opens-new-fence": "- Example\nMore text\n  ```text\n  test\n```\n\n" + APPROVAL,
+        }
+        for name, example in cases.items():
+            with self.subTest(name=name):
+                self.run = self.root / name
+                self.initialize()
+                self.record(1)
+                self.record(2, reply="Changes needed. Example only.\n\n" + example)
+                self.assertFalse(self.state()["history"][1]["approval_proposed"])
+                self.assertIsNone(self.state()["finished_reason"])
+
+    def test_top_level_approval_after_closed_examples(self):
+        examples = (
+            "```markdown\n```text\nExample\n   ```` \t\n\n",
+            "  ~~~markdown\n~~~text\nExample\n~~~\n\n",
+            "    ```markdown\n\n",
+            "- Example only.\n  ```text\n  Example\n\n",
+            "1. ```text\n   Example\n   ```\n\n",
+            "1. First example\n2. Second example\n   ```text\n   Example\n\n",
+            "-\n  ```text\n  Example\n\n",
+            "- Example only.\n# Result\n\n",
+            "1. Example only.\nMore example text.\n\n",
+        )
+        for example in examples:
+            with self.subTest(example=example):
+                self.assertTrue(control.proposes_agreement(example + APPROVAL))
+
+    def test_wrapped_rationale_must_stay_in_one_paragraph(self):
+        first = "LGTM rationale: I verified item 1 and item\n"
+        self.assertTrue(control.proposes_agreement(first + "2. Both checks passed.\n<<<LGTM>>>"))
+        for interruption in ("1. New list item", "- New list item", ">", "## Heading", "---"):
+            with self.subTest(interruption=interruption):
+                self.assertFalse(control.proposes_agreement(first + interruption + "\n<<<LGTM>>>"))
+
+    def test_verification_failure_invalidates_terminal_completion(self):
+        for reason in ("converged", "max_turns"):
+            with self.subTest(reason=reason):
+                self.run = self.root / reason
+                self.initialize(turns=2)
+                self.record(1)
+                self.record(2, reply=APPROVAL if reason == "converged" else "Changes requested.")
+                self.assertEqual(self.state()["finished_reason"], reason)
+                before = self.state()["history"]
+                result = json.loads(self.invoke("stop", "--reason", "verification_failed"))
+                self.assertEqual(result["finished_reason"], "verification_failed")
+                self.assertIsNone(result["next_turn"])
+                self.assertIsNone(result["next_role"])
+                self.assertEqual(self.state()["history"], before)
+                self.record(3, expected=2)
+                self.invoke("stop", "--reason", "user_stop")
+                self.assertEqual(self.state()["finished_reason"], "verification_failed")
 
     def test_exclusive_lock_blocks_all_other_mutations(self):
         self.initialize(bound=False)
@@ -229,6 +290,7 @@ class TestChatGPTControl(unittest.TestCase):
                 "--revision", REVISION, "--reply-file", self.reply, "--outcome", "success")
         self.assertEqual(json.loads(cli("status"))["finished_reason"], "converged")
         rendered = cli("transcript")
+        self.assertEqual(rendered.splitlines()[0], "# Duet")
         self.assertIn("Turn 1: reviewer", rendered)
         self.assertIn("Turn 2: coder", rendered)
         self.assertIn(APPROVAL.strip(), rendered)

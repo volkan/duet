@@ -14,7 +14,11 @@
   <p>The workflow uses your task, relevant files, check results, and peer replies. The coordinator passes relevant materials between two native ChatGPT peers.</p>
   <p>The local helper writes the task, native peer handles, full replies, revision fingerprints, turn outcomes, and stop reason to the run directory you select. These records support turn tracking, review, and exported transcripts.</p>
   <h2>Recipients</h2>
-  <p>The package configures no publisher-operated server or telemetry endpoint. The helper makes no model or network calls. Prompts and files sent to native peers are processed by OpenAI through ChatGPT under your account and workspace settings.</p>
+  <p>The private package runs without a publisher-operated server. The helper makes no model or network calls. OpenAI processes prompts and files sent to native peers under your ChatGPT account and workspace settings.</p>
+  <h2>Optional run analysis</h2>
+  <p>The public plugin can check one run or compare two runs when you request it. This sends selected summaries to the publisher’s service at duet.volkanaltan.com, hosted by Cloudflare. You can run the peer workflow without this analysis.</p>
+  <p>A summary contains the format version, turn limit, turn numbers, roles, outcomes, approval flags, and revision numbers assigned within each run. It also includes the stop reason and reported verification status. Keep task text, files, paths, replies, fingerprints, credentials, and peer handles out of summaries.</p>
+  <p>The service processes summaries in memory to return the analysis. It does not save summaries, call a model, or write request logs. Cloudflare processes network information such as IP addresses and request times to deliver and protect the service. Its own retention practices apply to that information. See the <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare privacy policy</a>.</p>
   <p>If you authorize another connected tool during a task, that tool's data practices apply. Information included in a GitHub support issue is visible through GitHub's public issue system. Send only information needed to describe the problem.</p>
   <h2>Retention and controls</h2>
   <p>The helper sets no expiration. Run records remain in the selected directory until you delete them or host controls remove them. Delete exported transcripts separately when you no longer need them.</p>

@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "duet-chatgpt",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Run Duet review and implementation loops with two native ChatGPT Work peers, using only ChatGPT's internal models.",
   "author": {"name": "Volkan Altan"},
   "homepage": "https://github.com/volkan/duet",
@@ -11,13 +11,13 @@
   "extensions": {
     "com.openai": {
       "interface": {
-        "displayName": "Duet for ChatGPT",
-        "shortDescription": "Two native ChatGPT peers",
-        "longDescription": "Coordinate a reviewer and coder inside ChatGPT Work. Alternate native peer turns, preserve their host handles, track findings and checks, and require consecutive rationale-backed agreement on the same revision. The bundled Python helper records state; it makes no model or network calls. Requires native subagents and Python file execution in the ChatGPT host.",
+        "displayName": "Duet",
+        "shortDescription": "Review with two native agents",
+        "longDescription": "Review code or drafts with a reviewer and a coder in ChatGPT Work. The agents take turns and track findings and checks. Duet records agreement only when both agents approve the same revision in consecutive turns and explain their decisions. The local Python helper records each turn without making network or model calls. Requires native subagents and Python file execution.",
         "developerName": "Volkan Altan",
         "category": "Developer Tools",
         "capabilities": [],
-        "defaultPrompt": "Use Duet for ChatGPT. Spawn native reviewer and coder subagents. Use internal ChatGPT models only. Limit to six turns.",
+        "defaultPrompt": "Use Duet. Spawn two native ChatGPT subagents, a reviewer and a coder. Use internal models only. Limit to six turns.",
         "brandColor": "#2563EB"
       }
     }

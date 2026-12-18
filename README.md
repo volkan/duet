@@ -27,6 +27,10 @@ both the code and a test that had accepted the incorrect output.
 
 ## Quick start
 
+To use two native agents without the CLI, see
+[Duet in ChatGPT Work](https://github.com/volkan/duet/blob/main/docs/CHATGPT_PLUGIN.md).
+The guide covers private installation and optional run analysis in the public package.
+
 Install Duet with Python 3.9+ and `pipx`. The examples use Git and a signed-in
 [Codex CLI](https://developers.openai.com/codex/cli#getting-started).
 
@@ -130,7 +134,6 @@ native marketplace plugins, follow the
 
 ## Go further
 
-- [Duet inside ChatGPT Work, using internal models](https://github.com/volkan/duet/blob/main/docs/CHATGPT_PLUGIN.md)
 - [Installation, recipes, and CLI reference](https://github.com/volkan/duet/blob/main/docs/USAGE.md)
 - [Review reports and feedback](https://github.com/volkan/duet/blob/main/docs/FINDINGS.md) · [Recorded workflow demo](https://github.com/volkan/duet/blob/main/docs/demos/README.md)
 - [Local metrics and privacy](https://github.com/volkan/duet/blob/main/docs/METRICS.md) · [Usage evidence](https://github.com/volkan/duet/blob/main/docs/USAGE_EVIDENCE.md)

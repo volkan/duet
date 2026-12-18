@@ -25,18 +25,19 @@ Keep both native manifest versions in lockstep with `duet.__version__`.
 [Installation and upgrades](docs/INSTALLATION.md) documents the shared and
 native routes.
 
-`plugins/duet-chatgpt/` is a separate portable skills-only package for ChatGPT
-Work's native peers. Its bundled `scripts/control.py` is a standalone stdlib
-state helper; it must never call models, agent CLIs, or network services.
-It does not extend `duet.py` or share the CLI status schema. Its package version
-is independent of `duet.__version__`. `scripts/package_chatgpt_plugin.py`
-validates and exports only that package. See `docs/CHATGPT_PLUGIN.md` for host
+`plugins/duet-chatgpt/` contains the private plugin for ChatGPT Work.
+Its standalone `scripts/control.py` helper uses only the standard library.
+It must never call models, agent CLIs, or network services.
+It does not extend `duet.py` or share the CLI status schema.
+`scripts/package_chatgpt_plugin.py` validates and builds both ZIP variants.
+Both have versions independent of `duet.__version__`. See `docs/CHATGPT_PLUGIN.md` for host
 requirements, private installation, and the required real ChatGPT acceptance.
-Public upload settings and the PNG icon live under `packaging/duet-chatgpt/`.
-The `--public` builder applies them to a separate copy and validates its
-inventory, listing lengths, icon, confirmed country targeting, and commerce
-declaration. Keep private and public exports separate. Unpublished policy
-drafts live in `docs/publication/duet-chatgpt/`; never claim that they are URLs.
+The `--public` builder adds the public version, listing, icon, MCP connection,
+analysis instructions, and summary exporter from `packaging/duet-chatgpt/`.
+Keep these files out of the private ZIP. The [Worker](workers/duet-mcp/README.md)
+serves the two read-only tools and embeds the four HTML pages from `site/`.
+Keep the page text in sync with `docs/publication/duet-chatgpt/`.
+Verify deployed URLs separately from the local files.
 
 ## Common commands
 

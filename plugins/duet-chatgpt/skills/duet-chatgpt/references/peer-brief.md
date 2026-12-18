@@ -23,14 +23,15 @@ not label another agent's claim as an executed check.
 
 On each turn, return a concise recap, the actual artifact changes, finding
 assessments with sources, raw check evidence or paths, and remaining issues.
-Confirm the revision fingerprint you inspected. If you change an input,
-identify it so the coordinator can recompute the fingerprint. Do not approve
-a fingerprint whose inputs you have not inspected.
+State the revision fingerprint you inspected before your final paragraph.
+If you change an input, identify it and omit approval for that turn.
+Approve only the unchanged snapshot you inspected.
 
 When you judge the inspected work ready, provide a substantive `LGTM rationale:`
 of at least 20 characters, followed by `<<<LGTM>>>` on its own line outside
-quotes, indented code, and code fences. Use a final top-level approval
-paragraph, separated from prior text by a blank line. The sentinel must be
+lists, quotes, indented code, and code fences. Start both lines at the
+left margin. Use a final top-level approval paragraph, separated from
+prior text by a blank line. The sentinel must be
 the last nonempty line. Otherwise omit it and explain what is needed next.
 Never approve merely because the other peer approves. Keep unresolved findings
 visible even if you accept them within the user's scope. Failed checks remain
