@@ -1,19 +1,21 @@
 # Duet support
 
-Report package problems through the
-[Duet issue tracker](https://github.com/volkan/duet/issues).
+Report package problems through the [Duet issue tracker](https://github.com/volkan/duet/issues).
+GitHub requires an account and sign-in to submit an issue. Anyone with read access can open an issue
+in this public repository.
 
-GitHub requires an account and sign-in to submit an issue. Anyone with read
-access can open an issue in this public repository.
+Include the package version, host surface, steps to reproduce, and relevant error. Remove credentials,
+private text, files, and agent replies before posting.
 
-Include the package version, host surface, stop reason, steps to reproduce,
-and the relevant error. Remove credentials, private task text, peer replies,
-and native session handles before posting.
+## Native agents and tools
 
-For `capability_unavailable`, check whether the selected ChatGPT Work host
-provides native subagents, persistent handles, follow-up turns, and Python
-file execution. The package cannot enable missing host capabilities.
+Two native agents are available only when you request them and the host supports them. If unavailable,
+Duet reports this and asks before using a single model for two perspectives.
 
-For a local helper failure, retain the private run directory and inspect
-the curated `status` output. The transcript contains full peer replies;
-review it before sharing any excerpt.
+If a connected tool is unavailable, you can continue in text. Duet should state that it did not receive
+a tool result.
+
+## Legacy runs
+
+For a legacy local helper failure, retain the private run directory and inspect the curated status output.
+Review transcripts before sharing excerpts.

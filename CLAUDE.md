@@ -25,18 +25,18 @@ Keep both native manifest versions in lockstep with `duet.__version__`.
 [Installation and upgrades](docs/INSTALLATION.md) documents the shared and
 native routes.
 
-`plugins/duet-chatgpt/` contains the private plugin for ChatGPT Work.
-Its standalone `scripts/control.py` helper uses only the standard library.
-It must never call models, agent CLIs, or network services.
-It does not extend `duet.py` or share the CLI status schema.
-`scripts/package_chatgpt_plugin.py` validates and builds both ZIP variants.
-Both have versions independent of `duet.__version__`. See `docs/CHATGPT_PLUGIN.md` for host
-requirements, private installation, and the required real ChatGPT acceptance.
-The `--public` builder adds the public version, listing, icon, MCP connection,
-analysis instructions, and summary exporter from `packaging/duet-chatgpt/`.
-Keep these files out of the private ZIP. The [Worker](workers/duet-mcp/README.md)
-serves the two read-only tools and embeds the four HTML pages from `site/`.
-Keep the page text in sync with `docs/publication/duet-chatgpt/`.
+`plugins/duet-chatgpt/` contains the separate ChatGPT conversation skill.
+It supports Debate, Brainstorm, Challenge and Decision. Native peers are optional.
+`scripts/package_chatgpt_plugin.py` validates and builds the private and public
+ZIPs. Their version is independent of `duet.__version__`. The public build adds
+the listing, icon, MCP connection and connected instructions from
+`packaging/duet-chatgpt/`. The legacy control and summary helpers stay in
+source for earlier runs. Neither helper belongs in the conversation ZIPs.
+See [ChatGPT installation and validation](docs/CHATGPT_PLUGIN.md).
+
+The [Worker](workers/duet-mcp/README.md) serves two discussion tools, a
+scenario card and two legacy run tools. Its build embeds the four HTML
+pages from `site/`. Keep page text in sync with `docs/publication/duet-chatgpt/`.
 Verify deployed URLs separately from the local files.
 
 ## Common commands
@@ -78,10 +78,10 @@ Six merge gates, in order of granularity. `.github/workflows/ci.yml` runs the ru
 6. `scripts/check_complexity.py` (run via `make complexity`) — stdlib AST cyclomatic-complexity/length gate (budget: CC ≤ 25, length ≤ 160). duet is single-file, so the only defense against sprawl is keeping individual functions small; this fails CI if any function exceeds budget. Before adding branches to a function, run `python3 scripts/check_complexity.py --top 10` to see headroom — several functions (e.g. `build_continue_config`) sit at or near CC 25, so one inline `if` can trip the gate.
 
 `make ci` also runs `skill-security-check` and `chatgpt-plugin-check`. The distribution
-job runs the same skill security check on pull requests. The unit suite includes native
-ChatGPT control-plane tests and a subprocess smoke, without model calls.
-The distribution CI job builds and inspects both ChatGPT ZIP variants. These
-checks do not replace a real native-peer loop in the ChatGPT Work host.
+job runs the same skill security check on pull requests. The unit suite includes
+legacy control tests. The distribution job builds both ChatGPT ZIPs. The plugin
+job builds the Worker and runs its Node tests. Local checks do not replace
+desktop and mobile tests in ChatGPT.
 
 ## Required GitHub workflow for agents
 

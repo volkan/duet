@@ -27,9 +27,9 @@ both the code and a test that had accepted the incorrect output.
 
 ## Quick start
 
-To use two native agents without the CLI, see
-[Duet in ChatGPT Work](https://github.com/volkan/duet/blob/main/docs/CHATGPT_PLUGIN.md).
-The guide covers private installation and optional run analysis in the public package.
+For Debate, Brainstorm, Challenge and Decision, see
+[Duet in ChatGPT](https://github.com/volkan/duet/blob/main/docs/CHATGPT_PLUGIN.md).
+This separate plugin works without the CLI.
 
 Install Duet with Python 3.9+ and `pipx`. The examples use Git and a signed-in
 [Codex CLI](https://developers.openai.com/codex/cli#getting-started).

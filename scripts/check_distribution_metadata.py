@@ -434,7 +434,7 @@ def _assert_sdist_members(sdist_path: Path, version: str) -> None:
         f"{prefix}plugins/duet-chatgpt/LICENSE",
         f"{prefix}plugins/duet-chatgpt/skills/duet-chatgpt/SKILL.md",
         f"{prefix}plugins/duet-chatgpt/skills/duet-chatgpt/references/peer-brief.md",
-        f"{prefix}plugins/duet-chatgpt/skills/duet-chatgpt/scripts/control.py",
+        f"{prefix}packaging/duet-chatgpt/control.py",
         f"{prefix}packaging/duet-chatgpt/openai.json",
         f"{prefix}packaging/duet-chatgpt/mcp.json",
         f"{prefix}packaging/duet-chatgpt/summary.py",

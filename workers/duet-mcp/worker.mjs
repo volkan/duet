@@ -1,3 +1,5 @@
+import { scenarioHtml } from "./scenario-ui.mjs";
+
 const pages = new Map();
 const MAX_TURNS = 64;
 const MAX_BODY_BYTES = 32 * 1024;
@@ -10,8 +12,8 @@ const [LATEST_LEGACY_PROTOCOL, , DEFAULT_PROTOCOL] = LEGACY_PROTOCOLS;
 const PROTOCOLS = [MODERN_PROTOCOL, ...LEGACY_PROTOCOLS];
 const META_PREFIX = "io.modelcontextprotocol/";
 const VERSION_KEY = META_PREFIX + "protocolVersion";
-const SERVER_INFO = { name: "duet-audit", version: "1.0.0" };
-const CAPABILITIES = { tools: {} };
+const SERVER_INFO = { name: "duet-audit", version: "1.1.0" };
+const CAPABILITIES = { tools: {}, resources: {} };
 const DISCOVERY_CACHE = { ttlMs: 0, cacheScope: "public" };
 const ROLES = ["reviewer", "coder"];
 const MANUAL_STOPS = ["user_stop", "capability_unavailable", "verification_failed"];
@@ -79,6 +81,92 @@ const comparisonSchema = objectSchema({
     turn: turnNumber, differences: { type: "array", items: { type: "object" } },
   } },
 });
+const MAX_DISCUSSION_ID = 64;
+const discussionId = { type: "integer", minimum: 1, maximum: MAX_DISCUSSION_ID };
+const discussionList = (items) => ({ type: "array", items, maxItems: MAX_DISCUSSION_ID });
+const checkStatuses = { type: "string", enum: ["met", "fail", "unknown"] };
+const replyStatuses = { type: "string", enum: ["resolved", "open", "disputed"] };
+const discussionInput = objectSchema({
+  constraints: discussionList(discussionId),
+  options: {
+    ...discussionList(objectSchema({
+      id: discussionId,
+      checks: discussionList(objectSchema({ constraint: discussionId, status: checkStatuses })),
+    })),
+    minItems: 1,
+  },
+  objections: discussionList(objectSchema({ id: discussionId, option: discussionId })),
+  replies: discussionList(objectSchema({ id: discussionId, objection: discussionId, status: replyStatuses })),
+});
+const discussionOutput = objectSchema({
+  failed_options: discussionList(discussionId),
+  incomplete_options: discussionList(discussionId),
+  eligible_options: discussionList(discussionId),
+  all_failed: { type: "boolean" },
+  open_objections: discussionList(discussionId),
+  disputed_objections: discussionList(discussionId),
+  orphan_replies: discussionList(discussionId),
+  issues: {
+    type: "array",
+    items: objectSchema({
+      code: { type: "string", enum: [
+        "duplicate_constraint", "duplicate_option", "duplicate_check", "duplicate_objection",
+        "duplicate_reply", "unknown_constraint", "unknown_option", "unknown_objection",
+      ] },
+      id: discussionId,
+      related_id: { ...discussionId, type: ["integer", "null"] },
+    }),
+  },
+});
+
+const SCENARIO_SCALE = 1000;
+const SCENARIO_LIMIT = 1_000_000_000;
+const scenarioNumber = { type: "number", minimum: -SCENARIO_LIMIT, maximum: SCENARIO_LIMIT, multipleOf: 0.001 };
+const scenarioUnit = { type: "string", enum: ["seconds", "minutes", "hours", "days", "points", "items", "EUR", "USD", "TRY"] };
+const scenarioWinner = { type: "string", enum: ["left", "right", "tie"] };
+const scenarioInput = objectSchema({
+  left_base: scenarioNumber,
+  right_base: scenarioNumber,
+  left_unit: scenarioUnit,
+  right_unit: scenarioUnit,
+  variable_unit: scenarioUnit,
+  lower: scenarioNumber,
+  upper: scenarioNumber,
+  value: scenarioNumber,
+  prefer: { type: "string", enum: ["lower", "higher"] },
+});
+const scenarioOutput = objectSchema({
+  ...scenarioInput.properties,
+  left_total: { ...scenarioNumber, minimum: -2 * SCENARIO_LIMIT, maximum: 2 * SCENARIO_LIMIT },
+  right_total: scenarioNumber,
+  winner: scenarioWinner,
+  difference: { ...scenarioNumber, minimum: 0, maximum: 3 * SCENARIO_LIMIT },
+  threshold: { ...scenarioNumber, minimum: -2 * SCENARIO_LIMIT, maximum: 2 * SCENARIO_LIMIT },
+  threshold_in_range: { type: "boolean" },
+  ranges: {
+    type: "array", minItems: 1, maxItems: 3,
+    items: objectSchema({ lower: scenarioNumber, upper: scenarioNumber, winner: scenarioWinner }),
+  },
+});
+
+const scenarioResource = {
+  uri: "ui://duet/compare-scenarios/v1.html",
+  name: "compare-scenarios",
+  title: "Scenario comparison",
+  mimeType: "text/html;profile=mcp-app",
+};
+const appDomain = "https://duet.volkanaltan.com";
+const scenarioContent = {
+  uri: scenarioResource.uri,
+  mimeType: scenarioResource.mimeType,
+  text: scenarioHtml,
+  _meta: {
+    ui: { domain: appDomain, csp: { connectDomains: [], resourceDomains: [], frameDomains: [] } },
+    "openai/widgetDomain": appDomain,
+    "openai/widgetCSP": { connect_domains: [], resource_domains: [], frame_domains: [], redirect_domains: [] },
+  },
+};
+
 const annotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const tools = [
   {
@@ -95,6 +183,21 @@ const tools = [
     outputSchema: comparisonSchema,
     annotations,
   },
+  {
+    name: "check_discussion",
+    description: "Check options against supplied constraints and list open or disputed objections. Use only request-local numbers and status codes. The result reflects the supplied classifications.",
+    inputSchema: discussionInput,
+    outputSchema: discussionOutput,
+    annotations,
+  },
+  {
+    name: "compare_scenarios",
+    description: "Compare left base plus the variable with right base in the same unit. Report the preferred side and whether the tie point lies in the interval. Use only supplied numeric values.",
+    inputSchema: scenarioInput,
+    outputSchema: scenarioOutput,
+    annotations,
+    _meta: { ui: { resourceUri: scenarioResource.uri }, "openai/outputTemplate": scenarioResource.uri },
+  },
 ];
 
 function isObject(value) {
@@ -109,10 +212,13 @@ function matches(value, schema) {
       return isObject(value) && Object.keys(value).length === schema.required.length
         && schema.required.every(key => Object.hasOwn(value, key) && matches(value[key], schema.properties[key]));
     case "array":
-      return Array.isArray(value) && value.length <= schema.maxItems
-        && value.every(item => matches(item, schema.items));
+      return Array.isArray(value) && value.length >= (schema.minItems ?? 0)
+        && value.length <= schema.maxItems && value.every(item => matches(item, schema.items));
     case "integer":
       return Number.isInteger(value) && value >= schema.minimum && value <= schema.maximum;
+    case "number":
+      return Number.isFinite(value) && value >= schema.minimum && value <= schema.maximum
+        && Math.round(value * SCENARIO_SCALE) / SCENARIO_SCALE === value;
     case "boolean":
       return typeof value === "boolean";
     default:
@@ -250,6 +356,149 @@ function compareResult(left, right) {
     + `and ${right.verification}, respectively. Revision comparisons describe patterns within each run.`);
 }
 
+function indexDiscussion(items, identify, duplicateCode, issues, relatedId = null) {
+  const index = new Map();
+  for (const item of items) {
+    const id = identify(item);
+    if (!index.has(id)) {
+      index.set(id, item);
+    } else if (index.get(id) !== null) {
+      issues.push({ code: duplicateCode, id, related_id: relatedId });
+      index.set(id, null);
+    }
+  }
+  return index;
+}
+
+function classifyOptions(constraints, options, data) {
+  const { issues } = data;
+  for (const [id, option] of options) {
+    if (option === null) {
+      data.incomplete_options.push(id);
+      continue;
+    }
+    const checks = indexDiscussion(option.checks, check => check.constraint, "duplicate_check", issues, id);
+    const unknownConstraints = Array.from(checks.keys()).filter(constraint => !constraints.has(constraint));
+    for (const constraint of unknownConstraints) {
+      issues.push({ code: "unknown_constraint", id, related_id: constraint });
+    }
+    const statuses = Array.from(constraints, ([constraint, entry]) =>
+      entry === null ? undefined : checks.get(constraint)?.status);
+    if (statuses.includes("fail")) data.failed_options.push(id);
+    else if (unknownConstraints.length || statuses.some(status => status !== "met")) {
+      data.incomplete_options.push(id);
+    } else if (constraints.size > 0) {
+      data.eligible_options.push(id);
+    }
+  }
+  data.all_failed = options.size === data.failed_options.length;
+}
+
+function classifyObjections(discussion, options, data) {
+  const { issues } = data;
+  const objections = indexDiscussion(discussion.objections, record => record.id, "duplicate_objection", issues);
+  const replies = indexDiscussion(discussion.replies, record => record.id, "duplicate_reply", issues);
+  const statuses = new Map(Array.from(objections.keys(), id => [id, new Set()]));
+  const orphans = new Set();
+  const invalidTargets = new Set();
+  for (const { id, option } of discussion.objections) {
+    if (!options.has(option)) issues.push({ code: "unknown_option", id, related_id: option });
+    if (!options.get(option)) invalidTargets.add(id);
+  }
+  for (const { id, objection, status } of discussion.replies) {
+    const objectionStatuses = statuses.get(objection);
+    if (objectionStatuses === undefined) {
+      orphans.add(id);
+      issues.push({ code: "unknown_objection", id, related_id: objection });
+    } else {
+      objectionStatuses.add(replies.get(id) !== null || status === "disputed" ? status : "open");
+    }
+  }
+  for (const [id, objectionStatuses] of statuses) {
+    if (objectionStatuses.has("disputed")) data.disputed_objections.push(id);
+    else if (invalidTargets.has(id) || objections.get(id) === null
+        || objectionStatuses.has("open") || !objectionStatuses.has("resolved")) {
+      data.open_objections.push(id);
+    }
+  }
+  data.orphan_replies = [...orphans];
+}
+
+function discussionResult(discussion) {
+  const issues = [];
+  const constraints = indexDiscussion(discussion.constraints, id => id, "duplicate_constraint", issues);
+  const options = indexDiscussion(discussion.options, option => option.id, "duplicate_option", issues);
+  const data = {
+    failed_options: [], incomplete_options: [], eligible_options: [], all_failed: false,
+    open_objections: [], disputed_objections: [], orphan_replies: [], issues,
+  };
+  classifyOptions(constraints, options, data);
+  classifyObjections(discussion, options, data);
+  const statusList = (ids) => ids.join(", ") || "none";
+  const constraintsSummary = constraints.size === 0 ? "No hard constraints were assessed. "
+    : `Failed options: ${statusList(data.failed_options)}. Incomplete options: ${statusList(data.incomplete_options)}. `
+      + `Eligible options: ${statusList(data.eligible_options)}. `;
+  return toolResponse(data, constraintsSummary
+    + (data.all_failed ? "Every option has a failed constraint. " : "")
+    + `Open objections: ${statusList(data.open_objections)}. Disputed objections: ${statusList(data.disputed_objections)}. `
+    + `Orphan replies: ${statusList(data.orphan_replies)}. `
+    + (issues.length ? `Found ${issues.length} duplicate IDs or invalid links. Check the structured issue list. ` : "")
+    + "The result reflects the supplied classifications.");
+}
+
+function preferredSide(left, right, prefer) {
+  if (left === right) return "tie";
+  return (left < right) === (prefer === "lower") ? "left" : "right";
+}
+
+function scenarioResult(args) {
+  const scaled = (value) => Math.round(value * SCENARIO_SCALE);
+  const unscaled = (value) => value / SCENARIO_SCALE;
+  const leftBase = scaled(args.left_base);
+  const rightTotal = scaled(args.right_base);
+  const leftTotal = leftBase + scaled(args.value);
+  const lower = scaled(args.lower);
+  const upper = scaled(args.upper);
+  const threshold = rightTotal - leftBase;
+  const winner = preferredSide(leftTotal, rightTotal, args.prefer);
+  const ranges = [];
+  function addRange(start, end) {
+    if (start > end) return;
+    ranges.push({
+      lower: unscaled(start), upper: unscaled(end),
+      winner: preferredSide(leftBase + start, rightTotal, args.prefer),
+    });
+  }
+  const inRange = lower <= threshold && threshold <= upper;
+  if (inRange) {
+    addRange(lower, threshold - 1);
+    addRange(threshold, threshold);
+    addRange(threshold + 1, upper);
+  } else {
+    addRange(lower, upper);
+  }
+  const data = {
+    ...args,
+    left_total: unscaled(leftTotal),
+    right_total: unscaled(rightTotal),
+    winner,
+    difference: unscaled(Math.abs(leftTotal - rightTotal)),
+    threshold: unscaled(threshold),
+    threshold_in_range: inRange,
+    ranges,
+  };
+  const unit = args.variable_unit;
+  const scenarioLabel = { left: "A", right: "B", tie: "tie" };
+  const verdict = winner === "tie" ? "A and B tie." : `Option ${scenarioLabel[winner]} wins.`;
+  const equality = inRange ? `A and B tie when the variable is ${data.threshold} ${unit}.`
+    : `The tie at ${data.threshold} ${unit} is outside the range. `
+      + `Option ${scenarioLabel[winner]} wins throughout the supplied interval.`;
+  const intervals = inRange ? " " + ranges.map(range =>
+    `${range.lower} to ${range.upper} ${unit}: ${scenarioLabel[range.winner]}.`).join(" ") : "";
+  return toolResponse(data, `A: ${data.left_total} ${unit}. B: ${data.right_total} ${unit}. `
+    + `Difference: ${data.difference} ${unit}. ${verdict} ${equality}${intervals}`);
+}
+
 function response(body, status, headers = {}) {
   return new Response(body, {
     status,
@@ -372,18 +621,39 @@ function validateModernRequest(message, headers) {
   return null;
 }
 
+function toolError(text) {
+  return { isError: true, content: [{ type: "text", text }] };
+}
+
 function callTool(params) {
   if (!params) return null;
   const tool = tools.find(candidate => candidate.name === params.name);
   if (!tool) return null;
-  if (!matches(params.arguments, tool.inputSchema)) {
-    return {
-      isError: true,
-      content: [{ type: "text", text: "Invalid summary. Supply only the required fields in the tool's input schema." }],
-    };
+  const args = params.arguments;
+  if (!matches(args, tool.inputSchema)) {
+    const runTool = tool.name === "audit_duet_run" || tool.name === "compare_duet_runs";
+    const type = runTool ? "summary" : "input";
+    return toolError(`Invalid ${type}. Supply only the required fields in the tool's input schema.`);
   }
-  if (tool.name === "audit_duet_run") return auditResult(params.arguments.run);
-  return compareResult(params.arguments.left, params.arguments.right);
+  switch (tool.name) {
+    case "audit_duet_run":
+      return auditResult(args.run);
+    case "compare_duet_runs":
+      return compareResult(args.left, args.right);
+    case "check_discussion":
+      return args.constraints.length || args.objections.length ? discussionResult(args)
+        : toolError("Supply at least one constraint or objection.");
+    case "compare_scenarios":
+      if (args.left_unit !== args.right_unit || args.left_unit !== args.variable_unit) {
+        return toolError("Supply the same unit for both sides and the variable.");
+      }
+      if (args.lower > args.upper || args.value < args.lower || args.value > args.upper) {
+        return toolError("Supply an ordered interval that includes the variable value.");
+      }
+      return scenarioResult(args);
+    default:
+      return null;
+  }
 }
 
 // A local burst guard, shared only by calls in this isolate. It stores no caller IDs.
@@ -466,17 +736,32 @@ function handleRpc(message, headers) {
     case "tools/call":
       result = callTool(params);
       break;
+    case "resources/list":
+      if (params?.cursor === undefined) result = { resources: [scenarioResource] };
+      break;
+    case "resources/templates/list":
+      if (params?.cursor === undefined) result = { resourceTemplates: [] };
+      break;
+    case "resources/read":
+      if (typeof params?.uri !== "string" || !params.uri) break;
+      if (params.uri !== scenarioResource.uri) {
+        return rpcError(id, modern ? -32602 : -32002, "Resource not found", protocol);
+      }
+      result = { contents: [scenarioContent] };
+      break;
     default:
       break;
   }
   if (!result) {
-    const handled = ["tools/list", "tools/call"].includes(method)
+    const handled = ["tools/list", "tools/call", "resources/list", "resources/templates/list", "resources/read"]
+      .includes(method)
       || (modern ? method === "server/discover" : method === "initialize");
     return handled ? rpcError(id, -32602, "Invalid params", protocol)
       : rpcError(id, -32601, "Method not found", protocol, modern ? 404 : 200);
   }
   if (modern) {
-    result = { ...result, resultType: "complete", _meta: { [META_PREFIX + "serverInfo"]: SERVER_INFO } };
+    const cache = method.startsWith("resources/") ? DISCOVERY_CACHE : {};
+    result = { ...result, ...cache, resultType: "complete", _meta: { [META_PREFIX + "serverInfo"]: SERVER_INFO } };
   }
   return rpc(id, { result }, protocol);
 }

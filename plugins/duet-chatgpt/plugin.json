@@ -1,23 +1,35 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "duet-chatgpt",
-  "version": "0.1.1",
-  "description": "Run Duet review and implementation loops with two native ChatGPT Work peers, using only ChatGPT's internal models.",
-  "author": {"name": "Volkan Altan"},
+  "version": "0.3.0",
+  "description": "Explore both sides of a question, brainstorm ideas, challenge assumptions and decide between options in ChatGPT.",
+  "author": {
+    "name": "Volkan Altan"
+  },
   "homepage": "https://github.com/volkan/duet",
   "repository": "https://github.com/volkan/duet",
   "license": "MIT",
-  "keywords": ["chatgpt", "review", "pair-programming", "agents"],
+  "keywords": [
+    "chatgpt",
+    "debate",
+    "brainstorm",
+    "challenge",
+    "decision"
+  ],
   "extensions": {
     "com.openai": {
       "interface": {
         "displayName": "Duet",
-        "shortDescription": "Review with two native agents",
-        "longDescription": "Review code or drafts with a reviewer and a coder in ChatGPT Work. The agents take turns and track findings and checks. Duet records agreement only when both agents approve the same revision in consecutive turns and explain their decisions. The local Python helper records each turn without making network or model calls. Requires native subagents and Python file execution.",
+        "shortDescription": "Explore ideas and trade-offs",
+        "longDescription": "Debate both sides of a question, brainstorm ideas that fit your constraints, challenge an assumption with a small experiment or decide between options. Get a short answer and see what would change it. Ask for two native agents on supported hosts. This private version works in text without a remote connection.",
         "developerName": "Volkan Altan",
-        "category": "Developer Tools",
+        "category": "Productivity",
         "capabilities": [],
-        "defaultPrompt": "Use Duet. Spawn two native ChatGPT subagents, a reviewer and a coder. Use internal models only. Limit to six turns.",
+        "defaultPrompt": [
+          "Debate both sides of a surprise party. Challenge the assumption that everyone enjoys a surprise.",
+          "Brainstorm four ways to meet my neighbors without knocking on their doors.",
+          "Help me decide between a 35-minute ferry with a wait and a 48-minute bus with no wait. When does the choice change?"
+        ],
         "brandColor": "#2563EB"
       }
     }

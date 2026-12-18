@@ -1,4 +1,4 @@
-"""Private plugin exports must preserve contents and exclude accidental files."""
+"""Verify private and public ChatGPT plugin exports and legacy summary support."""
 
 import importlib.util
 import json
@@ -30,12 +30,34 @@ class TestChatGPTPluginPackage(unittest.TestCase):
     def test_export_is_self_contained_and_matches_source(self):
         manifest, files = package.validate(self.plugin)
         archive = package.build(self.root / "dist", self.plugin)
-        self.assertEqual(archive.name, "duet-chatgpt-" + manifest["version"] + ".zip")
+        self.assertEqual(archive.name, "duet-chatgpt-0.3.0.zip")
+        self.assertEqual(manifest["name"], "duet-chatgpt")
+        settings = manifest["extensions"]["com.openai"]
+        self.assertEqual(set(settings), {"interface"})
+        self.assertEqual(settings["interface"]["displayName"], "Duet")
+        self.assertEqual(settings["interface"]["category"], "Productivity")
+        self.assertEqual(settings["interface"]["capabilities"], [])
+        self.assertEqual(len(settings["interface"]["defaultPrompt"]), 3)
         package.inspect_archive(archive, files)
         with zipfile.ZipFile(archive) as exported:
-            self.assertIn("plugin.json", exported.namelist())
-            self.assertNotIn("mcp.json", exported.namelist())
+            self.assertCountEqual(exported.namelist(), [
+                "plugin.json", "LICENSE", "skills/duet-chatgpt/SKILL.md",
+                "skills/duet-chatgpt/references/peer-brief.md",
+            ])
+            skill = exported.read(package.SKILL + "SKILL.md").decode("utf-8")
+        self.assertTrue(skill.split("\n---\n", 1)[1].lstrip("\n").startswith("# Duet\n"))
+        for heading in ("## Debate", "## Brainstorm", "## Challenge", "## Decision"):
+            self.assertIn(heading, skill.splitlines())
+        self.assertIn("](references/peer-brief.md)", skill)
         self.assertEqual(archive.read_bytes(), package.build(self.root / "dist", self.plugin).read_bytes())
+
+    def test_marketplace_source_excludes_legacy_controller(self):
+        controller = self.plugin / package.SKILL / "scripts/control.py"
+        self.assertFalse(controller.exists())
+        controller.parent.mkdir(exist_ok=True)
+        controller.write_bytes((package.PUBLIC / "control.py").read_bytes())
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            package.validate(self.plugin)
 
     def test_unexpected_files_are_rejected_before_export(self):
         (self.plugin / ".env").write_text("SECRET=must-not-be-packaged", encoding="utf-8")
@@ -63,38 +85,55 @@ class TestChatGPTPluginPackage(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text())
         for prompt in ("x" * 129, "First line\nSecond line", "First line\rSecond line"):
             with self.subTest(prompt=prompt):
-                manifest["extensions"]["com.openai"]["interface"]["defaultPrompt"] = prompt
+                manifest["extensions"]["com.openai"]["interface"]["defaultPrompt"] = ["One", prompt, "Three"]
                 manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
                 with self.assertRaisesRegex(ValueError, "presentation"):
                     package.validate(self.plugin)
 
     def test_public_export_preserves_private_source_and_declares_publication(self):
         before = (self.plugin / "plugin.json").read_bytes()
+        _, private_files = package.validate(self.plugin)
         archive = package.build(self.root / "public", self.plugin, public=True)
+        self.assertEqual(archive.name, "duet-chatgpt-0.3.0-public.zip")
         manifest, files = package.package_contents(self.plugin, public=True)
         package.inspect_archive(archive, files)
+        duplicate = package.build(self.root / "public-again", self.plugin, public=True)
+        self.assertEqual(archive.read_bytes(), duplicate.read_bytes())
         self.assertEqual((self.plugin / "plugin.json").read_bytes(), before)
         self.assertEqual(manifest["name"], "duet-chatgpt")
         settings = manifest["extensions"]["com.openai"]
         self.assertEqual(settings["interface"]["displayName"], "Duet")
+        self.assertEqual(settings["interface"]["category"], "Productivity")
+        self.assertEqual(settings["interface"]["capabilities"], ["Interactive"])
         self.assertEqual(settings["publication"]["countries"], [])
         self.assertIs(settings["review"]["commerce"], False)
         self.assertEqual(settings["interface"]["logo"], "./assets/icon.png")
         self.assertEqual(len(settings["interface"]["defaultPrompt"]), 3)
-        self.assertEqual(set(files), package.FILES | package.PUBLIC_FILES)
-        self.assertEqual(manifest["version"], "0.2.0")
-        self.assertEqual(len(settings["review"]["test_cases"]["positive"]), 5)
-        self.assertEqual(len(settings["review"]["test_cases"]["negative"]), 3)
+        self.assertEqual(set(files) - set(private_files), {"assets/icon.png", "mcp.json"})
+        self.assertEqual(set(private_files) - set(files), set())
+        self.assertEqual(manifest["version"], "0.3.0")
+        cases = settings["review"]["test_cases"]
+        self.assertEqual(len(cases["positive"]), 5)
+        self.assertEqual({item["tools_triggered"] for item in cases["positive"]},
+                         {"check_discussion", "compare_scenarios"})
+        self.assertEqual(len(cases["negative"]), 3)
         self.assertNotIn("apps", settings)
         connection = json.loads(files["mcp.json"])
         server = connection["mcpServers"]["duet-audit"]
         self.assertEqual(server["url"], "https://duet.volkanaltan.com/mcp")
         self.assertEqual(server["extensions"]["com.openai"]["auth"], {"type": "none"})
-        public_skill = files[package.SKILL + "SKILL.md"].decode()
-        self.assertIn("Audit a selected run", public_skill.split("\n---\n")[0])
-        self.assertLess(public_skill.index("audit_duet_run"), public_skill.index("## Native peer workflow"))
-        self.assertLess(public_skill.index("## Native peer workflow"), public_skill.index("## Check the host"))
-        self.assertNotIn(b"audit_duet_run", (self.plugin / package.SKILL / "SKILL.md").read_bytes())
+        skill_name = package.SKILL + "SKILL.md"
+        private_skill = private_files[skill_name].decode("utf-8")
+        self.assertEqual((self.plugin / skill_name).read_bytes(), private_files[skill_name])
+        frontmatter, public_body = files[skill_name].decode("utf-8").split("\n---\n", 1)
+        private_body = private_skill.split("\n---\n", 1)[1]
+        self.assertIn("description: " + json.dumps(manifest["description"]), frontmatter.splitlines())
+        self.assertTrue(public_body.startswith(private_body.rstrip() + "\n\n## Connected tools\n"))
+        for tool in ("check_discussion", "compare_scenarios"):
+            self.assertIn(tool, public_body)
+            self.assertNotIn(tool, private_skill)
+        for tool in ("audit_duet_run", "compare_duet_runs"):
+            self.assertNotIn(tool, public_body + private_skill)
         server["headers"] = {"x-unexpected": "marker"}
         invalid = json.dumps(connection).encode()
         with self.assertRaisesRegex(ValueError, "MCP"):
@@ -146,13 +185,76 @@ class TestChatGPTPluginPackage(unittest.TestCase):
             package.validate_public(manifest, files)
 
     def test_public_metadata_rejects_duplicate_or_too_many_prompts(self):
-        for prompts in (["Same", " Same "], ["One", "Two", "Three", "Four"], ["One", None]):
+        for prompts in (["Same", " Same ", "Three"], ["One", "Two", "Three", "Four"],
+                        ["One", None, "Three"], ["One", "Two"], "One"):
             with self.subTest(prompts=prompts):
                 manifest = json.loads((self.plugin / "plugin.json").read_text())
                 interface = manifest["extensions"]["com.openai"]["interface"]
                 interface["defaultPrompt"] = prompts
                 with self.assertRaisesRegex(ValueError, "presentation"):
                     package.validate_interface(interface)
+
+    def test_private_export_rejects_stale_version_and_metadata(self):
+        manifest_path = self.plugin / "plugin.json"
+        current = manifest_path.read_text(encoding="utf-8")
+        for key, value in (("version", "0.1.1"), ("version", None),
+                           ("category", "Developer Tools"), ("capabilities", ["Interactive"])):
+            with self.subTest(key=key, value=value):
+                manifest = json.loads(current)
+                target = manifest if key == "version" else manifest["extensions"]["com.openai"]["interface"]
+                target[key] = value
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "version|presentation"):
+                    package.validate(self.plugin)
+
+    def test_public_export_rejects_malformed_or_stale_overlay(self):
+        publication = self.root / "publication"
+        shutil.copytree(package.PUBLIC, publication)
+        manifest_path = publication / "openai.json"
+        current = manifest_path.read_text(encoding="utf-8")
+        for update, error in (({"version": "0.2.0"}, "versions must match"),
+                              ({"interface": []}, "metadata sections"),
+                              ({"description": None}, "metadata sections")):
+            with self.subTest(update=update):
+                manifest = json.loads(current)
+                manifest.update(update)
+                manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, error):
+                    package.package_contents(self.plugin, public=True, publication=publication)
+        manifest = json.loads(current)
+        manifest["interface"]["category"] = "Developer Tools"
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "unexpected or missing public interface"):
+            package.package_contents(self.plugin, public=True, publication=publication)
+
+    def test_public_export_rejects_stale_connected_workflow(self):
+        publication = self.root / "publication"
+        shutil.copytree(package.PUBLIC, publication)
+        analysis_path = publication / "analysis.md"
+        current = analysis_path.read_text(encoding="utf-8")
+        for analysis, error in ((current.replace("## Connected tools", "## Optional run analysis", 1),
+                                 "connected tools section"),
+                                (current + "\nCall audit_duet_run.\n", "unexpected tools")):
+            with self.subTest(error=error):
+                analysis_path.write_text(analysis, encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, error):
+                    package.package_contents(self.plugin, public=True, publication=publication)
+
+    def test_public_review_cases_reject_legacy_tools_and_malformed_cases(self):
+        manifest, files = package.package_contents(self.plugin, public=True)
+        review = manifest["extensions"]["com.openai"]["review"]
+        current = json.dumps(review["test_cases"])
+        for kind, update, error in (
+                ("positive", {"tools_triggered": "audit_duet_run"}, "both dialogue tools"),
+                ("positive", {"tools_triggered": ["check_discussion"]}, "review cases: positive"),
+                ("positive", {"expected_behavior": " "}, "review cases: positive"),
+                ("negative", {"tools_triggered": "check_discussion"}, "review cases: negative")):
+            with self.subTest(kind=kind, update=update):
+                cases = json.loads(current)
+                cases[kind][0].update(update)
+                review["test_cases"] = cases
+                with self.assertRaisesRegex(ValueError, error):
+                    package.validate_public(manifest, files)
 
     def test_public_listing_requires_all_four_https_urls(self):
         manifest, files = package.package_contents(self.plugin, public=True)

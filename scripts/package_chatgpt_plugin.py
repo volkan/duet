@@ -2,7 +2,6 @@
 """Validate and export separate private and public ChatGPT plugin packages."""
 
 import argparse
-import ast
 import hashlib
 import json
 import os
@@ -21,20 +20,27 @@ PUBLIC = ROOT / "packaging" / "duet-chatgpt"
 SKILL = "skills/duet-chatgpt/"
 FILES = {
     "plugin.json", "LICENSE", SKILL + "SKILL.md",
-    SKILL + "references/peer-brief.md", SKILL + "scripts/control.py",
+    SKILL + "references/peer-brief.md",
 }
-PUBLIC_FILES = {"assets/icon.png", "mcp.json", SKILL + "scripts/summary.py"}
+PUBLIC_FILES = {"assets/icon.png", "mcp.json"}
+MODES = ("Debate", "Brainstorm", "Challenge", "Decision")
+CONNECTED_HEADING = "## Connected tools"
+DIALOGUE_TOOLS = {"check_discussion", "compare_scenarios"}
+LEGACY_TOOLS = {"audit_duet_run", "compare_duet_runs"}
+LISTING_URLS = ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL")
+PUBLIC_INTERFACE_KEYS = {
+    *LISTING_URLS, "longDescription", "logo", "composerIcon", "defaultPrompt", "capabilities",
+}
 
 
-def validate_interface(interface):
+def validate_interface(interface, public=False):
     if not isinstance(interface, dict):
         raise ValueError("plugin interface must be an object")
     for key in ("displayName", "shortDescription", "longDescription", "developerName"):
         if not isinstance(interface.get(key), str) or not interface[key].strip():
             raise ValueError("interface requires nonempty string: " + key)
-    value = interface.get("defaultPrompt")
-    prompts = [value] if isinstance(value, str) else value
-    if (not isinstance(prompts, list) or not 1 <= len(prompts) <= 3
+    prompts = interface.get("defaultPrompt")
+    if (not isinstance(prompts, list) or len(prompts) != 3
             or any(not isinstance(p, str) or not p.strip() or len(p) > 128
                    or "\n" in p or "\r" in p for p in prompts)):
         raise ValueError("invalid plugin presentation prompts")
@@ -44,8 +50,9 @@ def validate_interface(interface):
             or len(interface["displayName"]) > 30
             or len(interface["longDescription"]) > 4000
             or len(interface["developerName"]) > 80
-            or interface.get("category") != "Developer Tools"
-            or interface.get("capabilities") != []):
+            or interface["displayName"] != "Duet"
+            or interface.get("category") != "Productivity"
+            or interface.get("capabilities") != (["Interactive"] if public else [])):
         raise ValueError("invalid plugin presentation")
 
 
@@ -131,7 +138,7 @@ def validate_public(manifest, files):
     if any(settings.get(key) is not None for key in ("apps", "hooks")):
         raise ValueError("public uploads cannot contain app bindings or lifecycle hooks")
     interface = settings["interface"]
-    for key in ("websiteURL", "supportURL", "privacyPolicyURL", "termsOfServiceURL"):
+    for key in LISTING_URLS:
         value = interface.get(key)
         if (not isinstance(value, str) or not value.startswith("https://")
                 or len(value) > 1024):
@@ -161,61 +168,94 @@ def validate_public(manifest, files):
     }
     if json.loads(files["mcp.json"]) != expected:
         raise ValueError("unexpected public MCP connection")
-    ast.parse(files[SKILL + "scripts/summary.py"], feature_version=(3, 9))
-    cases = review.get("test_cases")
-    for kind, count in (("positive", 5), ("negative", 3)):
-        items = cases.get(kind) if isinstance(cases, dict) else None
-        fields = ["description", "prompt"]
-        if kind == "positive":
-            fields += ["tools_triggered", "expected_behavior"]
+    validate_review_cases(review.get("test_cases"))
+
+
+def validate_review_cases(cases):
+    if not isinstance(cases, dict) or set(cases) != {"positive", "negative"}:
+        raise ValueError("public review requires positive and negative cases")
+    base_fields = {"description", "prompt"}
+    for kind, count, fields in (
+            ("positive", 5, base_fields | {"tools_triggered", "expected_behavior"}),
+            ("negative", 3, base_fields)):
+        items = cases[kind]
         if (not isinstance(items, list) or len(items) != count
-                or any(not isinstance(item, dict) or any(
-                    not isinstance(item.get(key), str) or not item[key].strip() for key in fields
+                or any(not isinstance(item, dict) or set(item) != fields or any(
+                    not isinstance(value, str) or not value.strip() for value in item.values()
                 ) for item in items)):
             raise ValueError("invalid public review cases: " + kind)
+    if {item["tools_triggered"] for item in cases["positive"]} != DIALOGUE_TOOLS:
+        raise ValueError("positive public review cases must cover both dialogue tools only")
+
+
+def validate_manifest(manifest, public):
+    if not isinstance(manifest, dict):
+        raise ValueError("plugin manifest must be an object")
+    version = manifest.get("version")
+    if (manifest.get("$schema") != "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+            or manifest.get("name") != "duet-chatgpt"
+            or not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version)
+            or tuple(map(int, version.split("."))) < (0, 3, 0)):
+        raise ValueError("invalid portable plugin identity, schema, or version")
+    if any(key in manifest for key in ("skills", "mcpServers", "apps", "interface")):
+        raise ValueError("portable components must use their standard locations")
+    extensions = manifest.get("extensions")
+    if not isinstance(extensions, dict) or set(extensions) != {"com.openai"}:
+        raise ValueError("invalid portable plugin extensions")
+    settings = extensions["com.openai"]
+    fields = {"interface", "review", "publication"} if public else {"interface"}
+    if not isinstance(settings, dict) or set(settings) != fields:
+        raise ValueError("invalid portable plugin settings or bindings")
+    validate_interface(settings["interface"], public=public)
+
+
+def validate_skill(files, public):
+    content = files[SKILL + "SKILL.md"]
+    skill = content.decode("utf-8")
+    if len(content) > 1024 * 1024 or not skill.startswith("---\n"):
+        raise ValueError("invalid skill frontmatter or size")
+    # These two YAML scalars use JSON quoting, so no YAML dependency is needed.
+    frontmatter, body = skill[4:].split("\n---\n", 1)
+    metadata = dict(line.split(": ", 1) for line in frontmatter.splitlines())
+    metadata = {key: json.loads(value) for key, value in metadata.items()}
+    if (len(frontmatter.splitlines()) != 2 or set(metadata) != {"name", "description"}
+            or metadata.get("name") != "duet-chatgpt"
+            or not isinstance(metadata.get("description"), str)
+            or not metadata["description"].strip() or not body.lstrip("\n").startswith("# Duet\n")):
+        raise ValueError("invalid skill name, description, or workflow")
+    headings = body.splitlines()
+    if any(headings.count("## " + mode) != 1 for mode in MODES):
+        raise ValueError("skill requires Debate, Brainstorm, Challenge, and Decision modes")
+    if headings.count(CONNECTED_HEADING) != int(public):
+        raise ValueError("skill connected tools section must be public only")
+    if any(tool in skill for tool in LEGACY_TOOLS) or (
+            not public and any(tool in skill for tool in DIALOGUE_TOOLS)):
+        raise ValueError("unexpected tools in skill workflow")
+    for target in re.findall(r"\]\(([^)]+)\)", body):
+        if target.startswith(("/", "http:", "https:")) or ".." in Path(target).parts:
+            raise ValueError("skill references must stay inside the package")
+        if SKILL + target not in files:
+            raise ValueError("missing skill reference: " + target)
 
 
 def validate(root=PLUGIN, public=False):
     paths = list(root.rglob("*"))
     if root.is_symlink() or any(path.is_symlink() for path in paths):
         raise ValueError("plugin must not contain symlinks")
+    if any(not (path.is_dir() or path.is_file()) for path in paths):
+        raise ValueError("plugin must contain only regular files and directories")
     names = {path.relative_to(root).as_posix() for path in paths if path.is_file()}
     expected = FILES | (PUBLIC_FILES if public else set())
     if names != expected:
         raise ValueError("unexpected or missing package files: " + str(sorted(names ^ expected)))
     files = {name: (root / name).read_bytes() for name in sorted(names)}
     manifest = json.loads(files["plugin.json"])
-    if not isinstance(manifest, dict):
-        raise ValueError("plugin manifest must be an object")
-    if (manifest.get("$schema") != "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
-            or manifest.get("name") != "duet-chatgpt"
-            or not re.fullmatch(r"\d+\.\d+\.\d+", manifest.get("version", ""))):
-        raise ValueError("invalid portable plugin identity, schema, or version")
-    if any(key in manifest for key in ("skills", "mcpServers", "apps", "interface")):
-        raise ValueError("portable components must use their standard locations")
-    interface = manifest["extensions"]["com.openai"]["interface"]
-    validate_interface(interface)
+    validate_manifest(manifest, public)
     if public:
         validate_public(manifest, files)
     if files["LICENSE"] != (ROOT / "LICENSE").read_bytes():
         raise ValueError("plugin must preserve the repository license")
-    skill = files[SKILL + "SKILL.md"].decode("utf-8")
-    if len(files[SKILL + "SKILL.md"]) > 1024 * 1024 or not skill.startswith("---\n"):
-        raise ValueError("invalid skill frontmatter or size")
-    # These two YAML scalars use JSON quoting, so no YAML dependency is needed.
-    frontmatter, body = skill[4:].split("\n---\n", 1)
-    metadata = dict(line.split(": ", 1) for line in frontmatter.splitlines())
-    metadata = {key: json.loads(value) for key, value in metadata.items()}
-    if (metadata.get("name") != "duet-chatgpt"
-            or not isinstance(metadata.get("description"), str)
-            or not metadata["description"].strip() or not body.strip()):
-        raise ValueError("invalid skill name, description, or workflow")
-    for target in re.findall(r"\]\(([^)]+)\)", body):
-        if target.startswith(("/", "http:", "https:")) or ".." in Path(target).parts:
-            raise ValueError("skill references must stay inside the package")
-        if SKILL + target not in files:
-            raise ValueError("missing skill reference: " + target)
-    ast.parse(files[SKILL + "scripts/control.py"], feature_version=(3, 9))
+    validate_skill(files, public)
     return manifest, files
 
 
@@ -230,19 +270,21 @@ def inspect_archive(path, files):
 
 def public_asset(publication, name):
     source = publication / name
-    if source.is_symlink() or source.parent.is_symlink():
+    if source.is_symlink() or source.parent.is_symlink() or publication.is_symlink():
         raise ValueError("public asset must not be a symlink")
+    if not source.is_file():
+        raise ValueError("public asset must be a regular file: " + name)
     return source.read_bytes()
 
 
 def public_skill(skill, description, analysis):
     frontmatter, body = skill.decode("utf-8").split("\n---\n", 1)
     frontmatter = re.sub(r"(?m)^description: .+$", lambda _: "description: " + json.dumps(description), frontmatter)
-    title = "# Duet\n"
-    if not body.startswith("\n" + title):
-        raise ValueError("missing native workflow title")
-    body = body.replace(title, title + "\n" + analysis.decode("utf-8") + "\n## Native peer workflow\n", 1)
-    return (frontmatter + "\n---\n" + body).encode("utf-8")
+    analysis = analysis.decode("utf-8").strip()
+    if (not analysis.startswith(CONNECTED_HEADING + "\n")
+            or any(tool not in analysis for tool in DIALOGUE_TOOLS)):
+        raise ValueError("public skill requires a connected tools section for both dialogue tools")
+    return (frontmatter + "\n---\n" + body.rstrip() + "\n\n" + analysis + "\n").encode("utf-8")
 
 
 def package_contents(root=PLUGIN, public=False, publication=PUBLIC):
@@ -255,7 +297,10 @@ def package_contents(root=PLUGIN, public=False, publication=PUBLIC):
             or any(not isinstance(metadata[key], str) or not metadata[key].strip() for key in ("version", "description"))
             or any(not isinstance(metadata[key], dict) for key in ("interface", "review", "publication"))):
         raise ValueError("invalid public metadata sections")
-    manifest["version"] = metadata["version"]
+    if metadata["version"] != manifest["version"]:
+        raise ValueError("public and private plugin versions must match")
+    if set(metadata["interface"]) != PUBLIC_INTERFACE_KEYS:
+        raise ValueError("unexpected or missing public interface metadata")
     manifest["description"] = metadata["description"]
     settings = manifest["extensions"]["com.openai"]
     settings["interface"].update(metadata["interface"])
@@ -263,7 +308,6 @@ def package_contents(root=PLUGIN, public=False, publication=PUBLIC):
     files["plugin.json"] = (json.dumps(manifest, indent=2) + "\n").encode("utf-8")
     files["assets/icon.png"] = public_asset(publication, "assets/icon.png")
     files["mcp.json"] = public_asset(publication, "mcp.json")
-    files[SKILL + "scripts/summary.py"] = public_asset(publication, "summary.py")
     files[SKILL + "SKILL.md"] = public_skill(
         files[SKILL + "SKILL.md"], manifest["description"], public_asset(publication, "analysis.md"),
     )

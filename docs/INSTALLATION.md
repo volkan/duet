@@ -4,9 +4,9 @@ Duet has two parts: the `duet-cli` Python package runs the agents, and the
 optional `duet` skill lets an assistant launch and supervise it. Install the
 CLI first; the skill uses the `duet` executable on PATH.
 
-For a loop inside ChatGPT Work using only internal models, use
-[the Duet plugin (`duet-chatgpt`)](CHATGPT_PLUGIN.md). That separate package uses native
-subagents and a local state helper. It requires no agent CLI or API key.
+For discussions and decisions in ChatGPT, use the separate
+[Duet plugin (`duet-chatgpt`)](CHATGPT_PLUGIN.md).
+It works without an agent CLI, Python or an API key.
 
 ## Prerequisites
 

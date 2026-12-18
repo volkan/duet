@@ -14,33 +14,20 @@ support, privacy, and terms pages.
 
 The [OpenAI submission reference](https://developers.openai.com/plugins/deploy/submission)
 requires the MCP connection in the initial public ZIP. Verify the domain and
-the public privacy notice before review. Record the two tools in ChatGPT and
-verify that reviewers can access the demo.
+the public privacy notice before review. Verify both discussion tools and the
+two legacy run tools. Record the new conversation workflow for the reviewer.
 
 ## Listing
 
-Name: Duet
+Use **Duet** with the subtitle **Explore ideas and trade-offs** in Productivity.
+Keep the technical identifier `duet-chatgpt`. The [private manifest](../../../plugins/duet-chatgpt/plugin.json)
+defines these shared fields. Follow [OpenAI's naming guidelines](https://openai.com/brand/#plugins).
 
-Subtitle: Review with two native agents
-
-Publisher: Volkan Altan
-
-Category: Developer Tools
-
-Description: Review code or drafts with a reviewer and a coder in ChatGPT Work.
-The agents take turns and track findings and checks. Duet records agreement
-only when both agents approve the same revision in consecutive turns and
-explain their decisions. The local Python helper records each turn without
-making network or model calls. Requires native subagents and Python file execution.
-On request, Duet can check one run summary or compare two summaries.
-Only the public package connects to the analysis service.
-
-Keep the stable package identifier `duet-chatgpt` separate from the display
-name. Follow [OpenAI's plugin naming guidelines](https://openai.com/brand/#plugins).
-
-The three starter prompts, release notes, confirmed country targeting,
-and no-commerce declaration are maintained in
-[`packaging/duet-chatgpt/openai.json`](../../../packaging/duet-chatgpt/openai.json).
+The [public settings](../../../packaging/duet-chatgpt/openai.json) supply the
+connected description, three prompts, review cases, release notes, country
+targeting and commerce declaration. The public listing describes Debate,
+Brainstorm, Challenge and Decision. Only the connected package advertises
+an interactive view.
 
 ## Icon
 
@@ -62,18 +49,16 @@ watermark, or OpenAI or ChatGPT logo.
 
 ## Publication status
 
-We submitted Duet 0.2.0 to OpenAI on 2026-12-18.
-See the [package guide](../../CHATGPT_PLUGIN.md#choose-a-package) for the recorded status.
-
-We ran five positive and three negative synthetic cases through a separate
-private ChatGPT MCP connection. These cases differ from the three review prompts.
-The full public ZIP still needs a native workflow test in ChatGPT Work.
+We submitted Duet 0.2.0 to OpenAI on 2026-12-18. Its synthetic run checks
+apply to that version only. The 0.3.0 source is a separate candidate.
+Keep its pages, Worker and video separate from the active review.
+See [package versions](../../CHATGPT_PLUGIN.md#choose-a-package).
 
 Review the published privacy, terms, and support pages before a future submission.
 The [Worker build](../../../workers/duet-mcp/README.md) embeds the HTML pages.
 The GitHub Pages copy has a separate deployment through `.github/workflows/pages.yml`.
 
-Install and run the [ChatGPT acceptance task](../../CHATGPT_PLUGIN.md#validation)
+Install and run the [ChatGPT acceptance checks](../../CHATGPT_PLUGIN.md#validation)
 against the packaged version. The portal's identity checks and policy
 attestations must be completed by the authorized publisher. Check the dashboard
 for the current upload and review status.

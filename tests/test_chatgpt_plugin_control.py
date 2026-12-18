@@ -17,7 +17,7 @@ import duet
 
 
 ROOT = Path(__file__).resolve().parent.parent
-CONTROL_PATH = ROOT / "plugins/duet-chatgpt/skills/duet-chatgpt/scripts/control.py"
+CONTROL_PATH = ROOT / "packaging/duet-chatgpt/control.py"
 control = SimpleNamespace(**runpy.run_path(str(CONTROL_PATH), run_name="duet_chatgpt_control"))
 APPROVAL = "LGTM rationale: The inspected result satisfies the task and checks pass.\n<<<LGTM>>>\n"
 REVISION = "a" * 64

@@ -5,47 +5,41 @@ Publisher: Volkan Altan.
 This notice describes the Duet plugin. ChatGPT and connected
 tools have their own data handling and account settings.
 
-## Task information
+## Discussion and scenario tools
 
-The workflow uses your task, relevant files, check results, and peer replies.
-The coordinator passes relevant materials between two native ChatGPT peers.
+The private skill works with text without an MCP connection. If you request two native agents,
+the host processes their inputs under your ChatGPT account and workspace settings.
 
-The local helper writes the task, native peer handles, full replies,
-revision fingerprints, turn outcomes, and stop reason to the selected run directory.
-These records support turn tracking, review, and exported transcripts.
+The connected public plugin sends structured inputs to the publisher’s service at
+duet.volkanaltan.com, hosted by Cloudflare. The read-only `check_discussion` tool receives
+short numeric IDs scoped to the request, links, and assessment status codes for options,
+constraints, objections, and replies. The read-only `compare_scenarios` tool receives two base
+numbers, units, range limits, direction, and the current amount. A supported host can update a
+decision slider locally.
 
-## Recipients
+Do not send conversation text, names, locations, file data, paths, or persistent identifiers to
+these tools. If sending the structured inputs is unclear, Duet asks first. You can continue without
+a tool result.
 
-The private package runs without a publisher-operated server.
-The helper makes no model or network calls. Prompts and files sent to native
-peers are processed by OpenAI through ChatGPT under your account and workspace
-settings.
+If you authorize another connected tool, its data practices apply. Information in a GitHub support
+issue is visible through GitHub’s public issue system. Send only information needed to describe the problem.
 
-If you authorize another connected tool during a task, its own data handling
-applies. Information included in a GitHub support issue is visible through
-GitHub's public issue system. Send only information needed to describe the problem.
+## Legacy run analysis
 
-## Optional run analysis
+For old runs only, the public plugin can check one run or compare two runs when requested.
+A summary contains the format version, turn limit, turn numbers, roles, outcomes, approval flags,
+and run-local revision numbers. It also includes the stop reason and reported verification status.
+Keep task text, files, paths, replies, fingerprints, credentials, and peer handles out of summaries.
 
-The public plugin can check one run or compare two runs when you request it.
-This sends selected summaries to the publisher’s service at duet.volkanaltan.com,
-hosted by Cloudflare. You can run the peer workflow without this analysis.
-
-A summary contains the format version, turn limit, turn numbers, roles,
-outcomes, approval flags, and revision numbers assigned within each run.
-It also includes the stop reason and reported verification status.
-Keep task text, files, paths, replies, fingerprints, credentials, and peer
-handles out of summaries.
-
-The service processes summaries in memory to return the analysis.
-It does not save summaries, call a model, or write request logs.
+The service processes tool inputs in memory to return results.
+It does not save inputs, call a model, or write request logs.
 Cloudflare processes network information such as IP addresses and request
 times to deliver and protect the service. Its own retention practices apply
 to that information. See the [Cloudflare privacy policy](https://www.cloudflare.com/privacypolicy/).
 
 ## Retention and user controls
 
-The helper sets no expiration. Run records remain in the selected directory
+For legacy runs, the helper sets no expiration. Run records remain in the selected directory
 until you delete them or host controls remove them. Delete exported transcripts
 separately when you no longer need them.
 
