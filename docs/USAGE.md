@@ -479,7 +479,8 @@ turns. A task, kickoff message, or custom command replaces this step.
 
 Duet asks Claude to name missing checks so the coder can run them.
 It requests `plan` for a plan run and `default` in all other modes.
-Claude's settings and allow rules still decide which tools run.
+It denies the delegation tools and `Edit`, `Write`, and `NotebookEdit`.
+Claude's settings and allow rules still decide which other tools run.
 
 Duet reads `result` and denied tool counts from a JSON object.
 It discards the session ID and tool inputs. Invalid JSON, a non-object,
@@ -491,6 +492,36 @@ this step. It does not count toward `turns_used`. If Claude reports
 denials, `tool_denials` stores counts and both fresh agents see the
 note with the brief. Custom `--task-from-cmd` output stays plain text,
 even if it contains JSON.
+
+### Read-only reviewer
+
+The `review` recipe makes each `reviewer` and `triage-reviewer` read-only,
+in either slot. The coder keeps the rights of the run. An explicit `--sandbox`
+or `--permission-mode` cannot give the reviewer edit rights. On a new recipe
+launch, Duet prints a note when it ignores such a flag for the reviewer.
+
+Duet has no read-only mode for Copilot and OpenCode. The recipe still accepts
+them as reviewers, but prints a note that they can edit files. It prints a
+similar note when an agent has another role, such as `planner`, and can still
+edit files. The `codex-review` recipe and other launches do not set this limit.
+
+To set it in a [config file](../duet.example.yaml), add `read_only: true` to
+an agent. The value must be a boolean. Duet stops before the run in these cases:
+
+- The agent has the role `coder`.
+- The backend is Copilot or OpenCode.
+- The agent's `extra_args` contain a flag that replaces the limit, such as
+  `--permission-mode`, `--sandbox`, `--yolo`, or `-c` with `sandbox_mode` or
+  `default_permissions`.
+
+See [the rights for each tool](#permissions-for-other-tools). Know these limits:
+
+- Your own Claude allow rules and MCP tools still apply. An allowed shell
+  command can still change files.
+- A read-only Codex reviewer cannot run tests that write files. A read-only
+  Antigravity reviewer cannot run commands. The coder must run those checks.
+- `--continue` keeps the saved setting. A run saved by an older Duet has no
+  such setting, so its reviewer keeps the old rights.
 
 ### Other pairings
 
@@ -540,7 +571,7 @@ worktree with `verify_cmd`.
 | flag | purpose |
 |---|---|
 | `--version` | print the canonical runtime/package version and exit |
-| `--recipe review` | canonical harness launch: current cwd, `.duet/runs`, recap, `claude:reviewer`, `codex:coder`, six turns, strict worktree, `--on-turn-timeout continue`, and a JSON `claude -p /review --model sonnet` kickoff (permission mode `plan` or `default`; see "Review recipe kickoff"). Explicit seed/model/topology flags override recipe values; a Claude `--lead-model` replaces `sonnet` for both the lead and kickoff |
+| `--recipe review` | canonical harness launch: current cwd, `.duet/runs`, recap, a [read-only](#read-only-reviewer) `claude:reviewer`, `codex:coder`, six turns, strict worktree, `--on-turn-timeout continue`, and a JSON `claude -p /review --model sonnet` kickoff (permission mode `plan` or `default`; see "Review recipe kickoff"). Explicit seed/model/topology flags override recipe values; a Claude `--lead-model` replaces `sonnet` for both the lead and kickoff |
 | `--recipe codex-review` | two Codex sessions: lead reviewer speaks first, partner coder works in a strict worktree, latest committed `HEAD` task, six turns, recap, finding reports, and timeout continuation. No separate kickoff agent; model flags are optional. A lone `--resume-codex` keeps the default task and reviewer-first order. Combining `--resume-codex` with a custom seed, or resuming a Claude lead, starts the partner |
 | `--resume-claude SESSION_ID` | resume an existing Claude conversation as the lead agent. If `--lead/--partner` put Claude elsewhere, duet moves Claude into the lead slot so it can extract the latest message as the seed |
 | `--resume-codex SESSION_ID` | resume Codex as the partner/coder, even if conflicting `--lead/--partner` flags put Codex elsewhere. With an explicit seed, Codex speaks first. Alone with a recipe, retain its default seed: `review` runs its Claude kickoff, while `codex-review` starts its lead reviewer before the resumed coder |
@@ -558,8 +589,8 @@ worktree with `verify_cmd`.
 | `--sentinel STR` | convergence sentinel (default `<<<LGTM>>>`). A reply must also include an `LGTM rationale:` / `Rationale:` outside fenced code, and both agents must approve the same candidate revision in back-to-back turns |
 | `--verify-cmd CMD` | optional shell command to check a convergence proposal. The command must exit 0 and leave the candidate revision unchanged for the approval to count. See [Stop conditions and force prompt](#stop-conditions-and-force-prompt). YAML key: `verify_cmd:` |
 | `--cwd PATH` | working dir for both agents |
-| `--sandbox` | Codex sandbox: `read-only`, `workspace-write`, `danger-full-access`. No-op for Claude, Gemini, Antigravity, Copilot, OpenCode, and ZCode |
-| `--permission-mode` | Claude permissions: `default`, `acceptEdits`, `plan`, `bypassPermissions`. Gemini maps these to `--approval-mode default\|auto_edit\|plan\|yolo`. Antigravity uses a read-only tool profile in `plan` mode and native permission settings otherwise. No-op for Copilot, OpenCode, and ZCode |
+| `--sandbox` | Codex sandbox: `read-only`, `workspace-write`, `danger-full-access`. No-op for Claude, Gemini, Antigravity, Copilot, OpenCode, and ZCode. A [read-only agent](#read-only-reviewer) always uses `read-only` |
+| `--permission-mode` | Claude permissions: `default`, `acceptEdits`, `plan`, `bypassPermissions`. Gemini maps these to `--approval-mode default\|auto_edit\|plan\|yolo`. Antigravity uses a read-only tool profile in `plan` mode and native permission settings otherwise. No-op for Copilot, OpenCode, and ZCode. A [read-only agent](#read-only-reviewer) never gets an edit mode |
 | `--timeout SEC` | per-turn timeout. Without this flag the default scales with the run's effective reasoning levels: 900 normally, 1200 when any agent runs at `high`, 1800 at `xhigh`/`max` (a stderr note says when scaling applied). Precedence per config path: plain CLI — `--timeout` beats the derived default; `--config` — the file's `per_turn_timeout:` beats `--timeout`, which beats the derived default (file-wins matches `sentinel`/`sandbox`/`permission_mode`); `--continue` — `--timeout` beats the saved state value, and the derived default only lands for legacy states missing the key. `--codex-fast` never affects derivation (it only lowers one role's effort; the single per-run budget must still cover the slowest agent) |
 | `--on-turn-timeout stop\|continue` | what a per-turn timeout does to the loop. `stop` (default) ends the run with `reason=timeout`. `continue` records the timeout block as that agent's reply and hands it to the partner — plus the worktree handoff/diff when the timed-out agent ran in a worktree — so the pair can still react (the review recipe defaults to `continue` so the reviewer reviews the coder's on-disk work). A second **consecutive** timeout still stops, a timeout on the final turn is terminal, and Ctrl-C beats continuation. Applies to automatic loop turns only: seed extraction and forced turns always stop on timeout. YAML key: `on_turn_timeout:` |
 | `--runs-dir DIR` | where to save transcripts; default is `runs/` from the invocation directory, or `<cwd>/.duet/runs/` for a foreign `--cwd` |
@@ -986,14 +1017,18 @@ Remove that entry to keep the default network restriction.
 
 ### Permissions for other tools
 
-| Tool | Permissions |
-|---|---|
-| Claude | Receives `--permission-mode` directly. |
-| Gemini | Maps `default`, `acceptEdits`, `plan`, and `bypassPermissions` to `default`, `auto_edit`, `plan`, and `yolo`. Uses `--include-directories` for extra roots. |
-| Antigravity | [Plan mode](#antigravity-peers) omits edits and shell tools. Other modes use native settings. Supports `--add-dir` but rejects `extra_args`. |
-| Copilot | Uses `--allow-all-tools` and `--add-dir`. Set `extra_args` for `--deny-tool`, URL, and path limits. |
-| OpenCode | Uses `--auto`, with `--dir` on v1 or the process directory and `--standalone` on v2. No `--add-dir` equivalent. Use `extra_args` for narrower rules. |
-| ZCode | [Read-only roles](ZCODE.md#native-review-peer) require native MCP off. |
+The last column applies to an agent with `read_only: true`, such as the
+[reviewer in the `review` recipe](#read-only-reviewer).
+
+| Tool | Permissions | With `read_only` |
+|---|---|---|
+| Codex | Uses `--sandbox`, as described above. | `read-only` sandbox on every turn. |
+| Claude | Receives `--permission-mode` directly. | `plan` in a plan run, otherwise `default`. Denies `Edit`, `Write`, and `NotebookEdit`. |
+| Gemini | Maps `default`, `acceptEdits`, `plan`, and `bypassPermissions` to `default`, `auto_edit`, `plan`, and `yolo`. Uses `--include-directories` for extra roots. | `plan`. |
+| Antigravity | [Plan mode](#antigravity-peers) omits edits and shell tools. Other modes use native settings. Supports `--add-dir` but rejects `extra_args`. | Plan mode. |
+| Copilot | Uses `--allow-all-tools` and `--add-dir`. Set `extra_args` for `--deny-tool`, URL, and path limits. | Config error. |
+| OpenCode | Uses `--auto`, with `--dir` on v1 or the process directory and `--standalone` on v2. No `--add-dir` equivalent. Use `extra_args` for narrower rules. | Config error. |
+| ZCode | [Read-only roles](ZCODE.md#native-review-peer) require native MCP off. | No change. |
 
 See the [subagent policy](SUBAGENTS.md) for native checks and their limits.
 OpenCode v2 also denies external directories for worktree agents.
@@ -1055,7 +1090,9 @@ worktree path.
 
 An added root is writable too. Under Claude `acceptEdits`, the agent that does
 not run in the worktree can edit its files, as it can already edit its own cwd.
-Use `--permission-mode plan` for a Claude agent that must not edit.
+A [read-only agent](#read-only-reviewer), such as the reviewer in the `review`
+recipe, does not get these edit rights. For other launches, use
+`--permission-mode plan` or `read_only: true` for a Claude agent that must not edit.
 
 Codex, OpenCode, and ZCode get no derived root. Codex reads outside its cwd in
 its sandbox. OpenCode has no per-call extra-root flag, and its v2 peer policy

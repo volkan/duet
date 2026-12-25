@@ -190,6 +190,35 @@ class AgyBackendTests(unittest.TestCase):
                 duet.validate_config(self.cfg)
             run.assert_not_called()
 
+    def test_read_only_agent_gets_plan_profile_and_resumes_from_an_edit_run(self):
+        self.agent.role = "reviewer"
+        self.agent.read_only = True
+        self.cfg.permission_mode = "acceptEdits"
+
+        def capture(command, **_kwargs):
+            self.assertEqual(command[command.index("--mode") + 1], "plan")
+            root = pathlib.Path(command[command.index("--add-dir") + 1])
+            definition, = (root / ".agents" / "agents").glob("*.md")
+            self.assertIn('tools: ["read_file"]\n', definition.read_text())
+
+        duet.validate_config(self.cfg)
+        with mock_native_run(native_result(), on_prompt=capture):
+            self.call()
+        state = json.loads(json.dumps(
+            {"agents": [duet.agent_state(agent) for agent in self.cfg.agents]}))
+        self.cfg.agents = duet._agents_from_state(state, argparse.ArgumentParser(), "--continue")
+        self.agent = self.cfg.agents[1]
+        duet.validate_config(self.cfg)
+        with mock_native_run(native_result(), on_prompt=capture):
+            self.assertEqual(self.call(first_turn=False), "peer reply\n")
+
+    def test_read_only_does_not_hide_an_invalid_permission_mode(self):
+        self.agent.role = "reviewer"
+        self.agent.read_only = True
+        self.cfg.permission_mode = "acceptEdit"
+        with self.assertRaisesRegex(SystemExit, "Antigravity permission_mode must be"):
+            duet.validate_config(self.cfg)
+
     def test_restored_scope_must_match_local_receipt_at_config_and_dispatch(self):
         self.cfg.permission_mode = "plan"
         with mock_native_run(native_result()):

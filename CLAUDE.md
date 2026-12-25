@@ -133,7 +133,7 @@ The full how-to and the per-change matrix live in `docs/USAGE.md`
 
 ### Two state objects
 
-- **`Agent`** (dataclass) — `backend` (`claude`|`codex`|`gemini`|`copilot`|`opencode`|`agy`|`zcode`), `role` (`planner`|`coder`|`reviewer`|`triage-reviewer`|custom), `session_id` (mutated across turns), `cwd_override` (set when this agent runs in a worktree), `reasoning_effort` (per-agent override of cfg-level reasoning), `extra_args`, `role_prompt`.
+- **`Agent`** (dataclass) — `backend` (`claude`|`codex`|`gemini`|`copilot`|`opencode`|`agy`|`zcode`), `role` (`planner`|`coder`|`reviewer`|`triage-reviewer`|custom), `session_id` (mutated across turns), `cwd_override` (set when this agent runs in a worktree), `reasoning_effort` (per-agent override of cfg-level reasoning), `extra_args`, `role_prompt`, `read_only` (narrows this agent below the run's sandbox and permission mode).
 - **`DuetConfig`** (dataclass) — exactly 2 agents plus orchestration knobs (turns, sentinel, sandbox, permission_mode, deferred `task_from_cmd`, strict worktree settings, run-info path, add_dirs, reasoning).
 
 `run_duet()` is the loop. `_prepare_run` owns allocation, initial phase state, atomic run-info publication, the ZCode launch check, worktree setup, and deferred kickoff before handing control to it. `_execute_turn`, `_derive_seed_or_failure`, `_dry_run_recap_state`, and `ask_force` own later phases; every payload still comes from `_build_run_state`. `build_run_status` builds the secret-minimized status schema and both human/JSON renderers consume it. `main()` delegates validation/config construction to named helpers. Keep this decomposition: the complexity gate fails when branch-heavy setup/status logic is inlined into `run_duet` or `main`.
@@ -147,6 +147,24 @@ appended command output from a user's `--task` or `--kickoff` instruction.
 A later speaker gets the original brief with the latest
 handoff on its first fresh turn. `seen_first_turn` covers resumed sessions and successful turns.
 `_original_brief` excludes continuation prompts and messages extracted from a previous session.
+
+### Read-only agents
+
+`Agent.read_only` only narrows rights. The `_call_*_backend` functions derive
+the limit on every call and never change `cfg`: Claude gets
+`_restricted_permission_mode` plus `CLAUDE_EDIT_TOOLS` in
+`_delegation_safe_extra_args`, Codex the `read-only` sandbox on fresh and
+resumed turns, Gemini `plan`. ZCode is always read-only. Antigravity uses
+`_agy_agent_plan` in validation and in dispatch; both must agree, or
+`--continue` rejects the saved receipt. `_validate_read_only` runs in
+`validate_config`, so config files, `state.json`, and resume moves fail before a
+run starts. It rejects a non-boolean value, the role `coder`, a backend outside
+`READ_ONLY_BACKENDS`, and `extra_args` in `_READ_ONLY_CONFLICT_FLAGS` or `-c`
+overrides in `_READ_ONLY_CONFLICT_CODEX_KEYS`. `agent_state` stores the field only when it is true,
+and `_agents_from_state` restores the raw value so that validation sees it. The
+field narrows rights, so it needs no `--trust-state`; keep it out of the status
+schema and central metrics. Dry-run turn lines show ` read-only`, which smoke
+checks.
 
 ### No native subagent delegation
 
@@ -188,7 +206,8 @@ final `cfg` (`_build_review_kickoff_command`) and sets the non-persisted
 `cfg._kickoff_kind`, but only when no task, kickoff, or custom command exists.
 The command asks for `--output-format json` and requests
 `_restricted_permission_mode(cfg.permission_mode)`: `plan` for a `plan` run,
-else `default`, never an edit mode. `_execute_kickoff` runs it through
+else `default`, never an edit mode. It also denies `CLAUDE_EDIT_TOOLS`.
+`_execute_kickoff` runs it through
 `run_review_kickoff`, and `_parse_review_kickoff_output` keeps only `result`
 and `parse_claude_tool_denials` counts (envelope cap
 `KICKOFF_ENVELOPE_MAX_CHARS`; `TASK_MAX_CHARS` applies to `result`). A success
@@ -206,6 +225,13 @@ the historical partner-first handoff. Model choices remain optional and are
 passed through per slot. The Codex plugin uses two read-only reviewers for a
 Codex-only review without edits. For a Codex-only review and fix, it selects
 `codex-review`. A bare `$duet` retains the `review` recipe.
+
+For `review` only, `_apply_recipe_read_only` sets `read_only` on every `reviewer`
+and `triage-reviewer` with a supported backend. Call it after
+`apply_resume_overrides`, because a resume flag can change the roles. It prints
+one note for a Copilot or OpenCode reviewer, one for a role that is neither
+reviewer nor coder when its backend and flags still allow edits, and one when an explicit
+`--sandbox` or `--permission-mode` is wider than the reviewer's limit.
 
 CLI `--dry-run` always enables preview on the YAML/JSON config path, including
 when the file says `dry_run: false`. It must never execute a configured kickoff,
@@ -383,7 +409,7 @@ unreadable for it. The grant is derived on every call, fresh or resumed, and is
 never written to `cfg.add_dirs`, `state.json`, metrics, or status. `--continue`
 therefore restores `add_dirs` as saved, needs no `--trust-state` for it, and
 re-derives it from the restored `cwd_override`. Under `acceptEdits` the root is
-writable. Codex, OpenCode, and ZCode calls do not use it.
+writable, except for a `read_only` agent. Codex, OpenCode, and ZCode calls do not use it.
 
 `--worktree-path` reuses an existing path. `--continue <run>` reuses the saved
 path. `--worktree` and `--worktree-path` remain mutually exclusive.
@@ -440,14 +466,14 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
 - **JSON `session_id` is required.** `gemini -p ... --output-format json` must include top-level `session_id`; duet stops with `agent_error` if it is absent because multi-turn memory would be unsafe. There is no `--resume-gemini` shortcut yet; use `--continue` from `state.json` or YAML `session_id:` for resumed Gemini agents.
 - **Large prompts use stdin.** Duet sends combined prompts over 64 KiB to Gemini with `-p ""`. It rejects input beyond the CLI’s 8 MiB stdin limit to prevent truncation.
 - **No effort flag.** Gemini receives the high/xhigh/max prompt nudges but no backend reasoning argument.
-- **Safety flags differ.** `--sandbox` is Codex-only. Gemini maps duet's `permission_mode` to `--approval-mode`: `default`, `auto_edit` for `acceptEdits`, `plan`, or `yolo` for `bypassPermissions`. `add_dirs:` becomes repeated `--include-directories`.
+- **Safety flags differ.** `--sandbox` is Codex-only. Gemini maps duet's `permission_mode` to `--approval-mode`: `default`, `auto_edit` for `acceptEdits`, `plan`, or `yolo` for `bypassPermissions`. A `read_only` agent always gets `plan`. `add_dirs:` becomes repeated `--include-directories`.
 - **Trusted-folder gate.** The Gemini CLI refuses to run in an untrusted directory (e.g. a fresh `/tmp` fixture), exiting 55 with "not running in a trusted directory"; duet surfaces this cleanly as `agent_error`. It is a Gemini policy, not a duet bug. For real Gemini runs in untrusted/temp cwds, export `GEMINI_CLI_TRUST_WORKSPACE=true` (or run in a trusted dir, or pass a per-agent `extra_args` trust opt-in). Real-loop tests that target Gemini in `/tmp` need this.
 
 ## Copilot-specific quirks
 
 - **JSONL `sessionId` is required.** `copilot -p ... --output-format json` emits a JSONL event stream; duet takes the last `assistant.message` content as the reply, the final `result.sessionId` as the resume handle, and treats nonzero `result.exitCode` as `agent_error`. Missing or malformed JSONL stops with `agent_error` because multi-turn memory would be unsafe. There is no `--resume-copilot` shortcut yet; use `--continue` from `state.json` or YAML `session_id:` for resumed Copilot agents.
 - **Large prompts use stdin.** Duet omits `-p` for combined prompts over 64 KiB and keeps JSONL output enabled.
-- **Permissions are Copilot-native.** `--sandbox` and `permission_mode` do not apply to Copilot. duet runs Copilot non-interactively with `--allow-all-tools`, sends the effective cwd via `-C`, and maps `add_dirs:` to repeated `--add-dir`. Use per-agent `extra_args` for Copilot's `--deny-tool`, URL/path policy, or broader `--allow-all` / `--yolo` modes.
+- **Permissions are Copilot-native.** `--sandbox` and `permission_mode` do not apply to Copilot. duet runs Copilot non-interactively with `--allow-all-tools`, sends the effective cwd via `-C`, and maps `add_dirs:` to repeated `--add-dir`. Use per-agent `extra_args` for Copilot's `--deny-tool`, URL/path policy, or broader `--allow-all` / `--yolo` modes. `read_only` is a config error.
 - **Reasoning names differ at the floor.** Copilot accepts `none`, `low`, `medium`, `high`, `xhigh`, and `max`; duet maps user-facing `minimal` to Copilot's `none`.
 
 ## Antigravity-specific quirks
@@ -464,6 +490,7 @@ receipt in `~/.duet/agy-sessions/` before native resume. Create the receipt only
 after a successful fresh native turn. Dry runs skip this store.
 `init.tools` lists the CLI's broader tool inventory. Use
 `scripts/check_agy_tools.py` to verify the tools sent to the model.
+A `read_only` agent uses the plan setting whatever the run's `permission_mode` is.
 Plan mode keeps `--mode plan` alongside `_AGY_READ_TOOLS` so workspace
 scoping does not depend on account `auto` mode. In `_parse_agy_turn`,
 `parse_agy_tool_denials` inspects only terminal `result.denied_actions[].action`
@@ -497,7 +524,7 @@ See [ZCode](docs/ZCODE.md) for limits, setup, and required live checks.
 - **`opencode run` exits 0 even on errors.** A model-not-found, auth, or tool failure is emitted as a `{"type":"error","error":{...}}` event in the JSONL stream, *not* a nonzero exit code. `_parse_opencode_jsonl` scans for that event and `call_opencode` raises `agent_error` on it — never rely on the process rc for OpenCode error detection (rc only catches crashes/timeouts/`command not found`). v1 nests the cause under `error.data.message` (class in `error.name`); v2 puts it directly in `error.message` This is the single biggest footgun; the unit tests `test_opencode_error_event_maps_to_agent_error` and `test_opencode_v2_error_payload_maps_to_agent_error` pin it.
 - **JSONL `sessionID` is required and stable.** `opencode run --format json` emits a JSONL event stream on stdout; every event carries a top-level `sessionID`. duet collects reply text from `{"type":"text","part":{"type":"text","text":...}}` events (keyed by part id, last-write-wins, concatenated in arrival order so a tool-split reply isn't lost), and resumes with `opencode run -s <sessionID>`. Unlike Claude, OpenCode does **not** rotate the id across turns, so resume is robustly id-keyed and two OpenCode agents can share one cwd safely (`resume_is_cwd_keyed` stays the default `_resume_never_cwd_keyed`; the same-cwd peer guards in `run_duet` are automatic no-ops for OpenCode). A missing `sessionID` stops with `agent_error`.
 - **Non-JSON stdout lines are skipped, not fatal.** OpenCode prints a one-time DB-migration banner on a fresh machine. `_parse_opencode_jsonl` tolerates non-JSON lines (it does *not* mirror Copilot's strict "any banner is malformed" rule) — a genuine failure still surfaces via the missing-`sessionID` / error-event checks.
-- **Permissions are OpenCode-native; the subagent policy is version-shaped.** `--sandbox` and `permission_mode` do not apply. duet uses `opencode run --auto`, preserving explicit permission denials, plus a child-only `OPENCODE_CONFIG_CONTENT` overlay: top-level `subagent_depth: 0` on v1; `experimental.subagent_depth: 0` and an ordered `permissions` subagent deny on v2 (the legacy top-level key is dropped there because v2 ignores it). v1 scopes the project with `--dir <eff_cwd>`; v2 takes the project from the process cwd and needs `--standalone` — the shared background service ignores inline config, so both the run and its preflight probe use `--standalone`. The probe reads v1's resolved-config object or v2's source-document list and refuses any source that overrides depth zero or re-allows subagents. v2 `extra_args` additionally ban duet-managed flags (`--standalone`, `--server`, `--session/-s`, `--continue/-c`, `--model/-m`, `--format`, `--dir`, `--prompt`). Invalid inline config, remote `--attach`, and permission-bypass overrides fail instead of weakening the policy. Custom primary agents (e.g. `["--agent", "build"]`) remain supported. There is **no `add_dirs:` equivalent**.
+- **Permissions are OpenCode-native; the subagent policy is version-shaped.** `--sandbox` and `permission_mode` do not apply. duet uses `opencode run --auto`, preserving explicit permission denials, plus a child-only `OPENCODE_CONFIG_CONTENT` overlay: top-level `subagent_depth: 0` on v1; `experimental.subagent_depth: 0` and an ordered `permissions` subagent deny on v2 (the legacy top-level key is dropped there because v2 ignores it). v1 scopes the project with `--dir <eff_cwd>`; v2 takes the project from the process cwd and needs `--standalone` — the shared background service ignores inline config, so both the run and its preflight probe use `--standalone`. The probe reads v1's resolved-config object or v2's source-document list and refuses any source that overrides depth zero or re-allows subagents. v2 `extra_args` additionally ban duet-managed flags (`--standalone`, `--server`, `--session/-s`, `--continue/-c`, `--model/-m`, `--format`, `--dir`, `--prompt`). Invalid inline config, remote `--attach`, and permission-bypass overrides fail instead of weakening the policy. Custom primary agents (e.g. `["--agent", "build"]`) remain supported. There is **no `add_dirs:` equivalent**, and `read_only` is a config error.
 - **Large prompts use stdin.** Duet omits the positional message for combined prompts over 64 KiB on both OpenCode generations.
 - **Models use the `provider/model` form** (`-m anthropic/claude-sonnet-4-6`); a bare model name will make OpenCode error. v2 reasoning needs an explicit model: duet emits `-m provider/model#<level>`, and without a model the CLI uses native reasoning. Only high/xhigh/max add prompt guidance, and Duet prints a one-line note. A `#variant` suffix in `model:` is rejected — set `reasoning_effort` or `--reasoning` instead. There is no `--resume-opencode` shortcut yet; use `--continue` from `state.json` or YAML `session_id:` for resumed OpenCode agents.
 

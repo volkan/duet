@@ -693,6 +693,20 @@ expect "codex-fast partial note" 0 bash -c '
   exit 0
 ' _ "$DUET_ABS" "$TMPD"
 
+# The review recipe's reviewer is read-only; the coder is not.
+expect "review recipe tags only the reviewer read-only" 0 bash -c '
+  out=$("$1" --recipe review --task "x" --cwd "$2" --no-worktree --no-recap --dry-run)
+  echo "$out" | grep -q "\[dry-run claude/claude-lead read-only" \
+    || { echo "reviewer is not tagged read-only"; echo "$out"; exit 1; }
+  echo "$out" | grep -q "\[dry-run codex/codex-partner.* read-only" \
+    && { echo "coder is tagged read-only"; echo "$out"; exit 1; }
+  exit 0
+' _ "$DUET_ABS" "$TMPD"
+cat > "$TMPD/cfg-read-only-coder.json" <<JSON
+{"cwd":"$TMPD","dry_run":true,"task":"x","agents":[{"name":"a","backend":"claude","role":"planner"},{"name":"b","backend":"codex","role":"coder","read_only":true}]}
+JSON
+expect "read_only coder -> error"            2 "$DUET" --config "$TMPD/cfg-read-only-coder.json"
+
 # C2 - foreign-cwd defaults
 expect "foreign cwd creates .duet/runs/"     0 "$DUET" --task "x" --dry-run --cwd "$TMPD"
 [[ -d "$TMPD/.duet/runs" ]] || { echo "FAIL: .duet/runs not created"; FAIL=$((FAIL+1)); }
