@@ -34,6 +34,8 @@ through OpenCode's `build` agent.
 ## Run it
 
 In OpenCode, use `/duet` alone for [Claude review and Codex fixes](USAGE.md#review-recipe-kickoff).
+The Claude reviewer is [read-only](USAGE.md#read-only-reviewer). An OpenCode
+reviewer can still edit files.
 To start with a command, quote it and put the Duet options after it.
 
 ```text

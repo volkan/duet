@@ -192,6 +192,62 @@ class TestGeminiInvocation(unittest.TestCase):
         self.assertEqual(resume[resume.index("--approval-mode") + 1], "yolo")
 
 
+class TestReadOnlyInvocation(unittest.TestCase):
+    """The run allows edits; only the read-only agent loses them."""
+
+    def _command(self, backend, output, *, read_only, session=None, extra_args=(),
+                 permission_mode="acceptEdits"):
+        agent = duet.Agent("peer", backend, role="reviewer", session_id=session,
+                           extra_args=list(extra_args), read_only=read_only)
+        cfg = duet.DuetConfig(
+            cwd=ROOT, agents=[agent, duet.Agent("coder", "codex")], task="x",
+            sandbox="workspace-write", permission_mode=permission_mode,
+            metrics_enabled=False,
+        )
+        with mock.patch.object(duet, "_run", return_value=(0, output, "")) as run:
+            duet.call_agent(agent, "msg", cfg, first_turn_for_agent=session is None)
+        return run.call_args.args[0]
+
+    def test_claude_drops_edit_mode_and_edit_tools_but_keeps_user_denials(self) -> None:
+        reply = json.dumps({"result": "ok", "session_id": SESSION})
+        for read_only, run_mode, expected in (
+            (False, "acceptEdits", "acceptEdits"), (True, "acceptEdits", "default"),
+            (True, "bypassPermissions", "default"), (True, "plan", "plan"),
+        ):
+            for session in (None, SESSION):
+                with self.subTest(read_only=read_only, run_mode=run_mode, session=session):
+                    cmd = self._command("claude", reply, read_only=read_only, session=session,
+                                        permission_mode=run_mode,
+                                        extra_args=["--disallowedTools", "Bash(git push *)"])
+                    self.assertEqual(cmd[cmd.index("--permission-mode") + 1], expected)
+                    self.assertEqual(cmd.count("--disallowedTools"), 1)
+                    denied = set(cmd[cmd.index("--disallowedTools") + 1].split(","))
+                    self.assertLessEqual({"Bash(git push *)", "Agent"}, denied)
+                    self.assertEqual(denied & {"Edit", "Write", "NotebookEdit"},
+                                     {"Edit", "Write", "NotebookEdit"} if read_only else set())
+
+    def test_codex_uses_the_read_only_sandbox_on_every_launch_form(self) -> None:
+        for read_only, sandbox in ((False, "workspace-write"), (True, "read-only")):
+            for session, prefix in ((None, ["codex", "exec", "--sandbox"]),
+                                    (SESSION, ["codex", "exec", "resume", SESSION]),
+                                    ("codex-current", ["codex", "exec", "resume", "--last"])):
+                with self.subTest(read_only=read_only, session=session):
+                    cmd = self._command("codex", "ok", read_only=read_only, session=session)
+                    self.assertEqual(cmd[:len(prefix)], prefix)
+                    if session is None:
+                        self.assertEqual(cmd[3], sandbox)
+                    else:
+                        self.assertEqual(cmd[-3:-1], ["-c", f'sandbox_mode="{sandbox}"'])
+
+    def test_gemini_uses_plan_approval_mode(self) -> None:
+        reply = json.dumps({"response": "ok", "session_id": "gemini-sid"})
+        for read_only, expected in ((False, "auto_edit"), (True, "plan")):
+            for session in (None, "gemini-sid"):
+                with self.subTest(read_only=read_only, session=session):
+                    cmd = self._command("gemini", reply, read_only=read_only, session=session)
+                    self.assertEqual(cmd[cmd.index("--approval-mode") + 1], expected)
+
+
 class TestOpenCodeInvocation(unittest.TestCase):
     def test_legacy_launch_preserves_custom_agent_and_resumes_by_session(self) -> None:
         text = json.dumps({"type": "text", "sessionID": "oc-sid",

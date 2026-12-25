@@ -123,8 +123,17 @@ isolation, a `claude -p /review --model sonnet` kickoff, Sonnet-defaulted
 Claude loop turns, and continuation past one non-final automatic-turn timeout.
 Explicit flags supplied by the user go after the recipe and override its
 values. Duet runs that kickoff with JSON output, requests
-`--permission-mode plan` for a `plan` run and `default` otherwise, and counts
-its tool denials.
+`--permission-mode plan` for a `plan` run and `default` otherwise, denies
+Claude's edit tools, and counts its tool denials.
+
+The recipe's reviewer is read-only in either slot. An explicit `--sandbox` or
+`--permission-mode` cannot give it edit rights; the coder keeps the settings of
+the run. A Copilot or OpenCode reviewer, or a non-reviewer such as `planner`
+outside read-only settings, can still edit files; relay Duet's note about it. A read-only Codex reviewer
+cannot run tests that write files, and a read-only Antigravity reviewer cannot
+run commands, so the coder must run those checks. The user's own Claude allow
+rules and MCP tools still apply. `--continue` of a run that an older Duet saved
+keeps the old rights.
 
 For a Codex-only review and fix, launch:
 
@@ -305,7 +314,9 @@ Claude, Gemini, Antigravity, and Copilot peers receive access to the other peer'
 worktree when it is outside their cwd. Fresh calls, resumed calls, and `--continue`
 derive this access without changing saved `add_dirs`. Added roots can permit
 writes; Claude `acceptEdits` and Antigravity's regular profile allow edits there.
-Use `--permission-mode plan` when a Claude or Antigravity peer must not edit.
+The `review` recipe's reviewer is read-only. For other launches, use
+`--permission-mode plan`, or `read_only: true` on that agent in a config file,
+when a Claude or Antigravity peer must not edit.
 
 OpenCode v2 worktree peers use independent clones, including when the source
 `--cwd` is a subdirectory or linked worktree. The peer starts at the clone
@@ -441,7 +452,8 @@ requested effort with `--reasoning` or per-agent `reasoning_effort`.
 Duet passes `low` through `max` unchanged and rejects `minimal`. The
 native model determines which levels are available. Report model or effort
 errors without changing the selection. Use `--permission-mode plan` when
-the user requires the Antigravity peer to use read-only tools. Give a
+the user requires the Antigravity peer to use read-only tools. The `review`
+recipe selects that plan setting for an Antigravity reviewer. Give a
 plan-mode reviewer the patch or changed file paths. For headless shell
 checks, use the regular profile and make sure Antigravity permits the
 required commands. Use `--continue` with the original plan setting and
@@ -534,12 +546,14 @@ normalization moves a slot, the model stays with its declared agent.
 Claude defaults to `sonnet`. With `--recipe review`, a Claude `--lead-model`
 overrides that default for the loop agent and the `claude -p /review` kickoff.
 Duet runs the recipe kickoff with JSON output, requests `--permission-mode plan`
-for a `plan` run and `default` otherwise, and counts its tool denials. For a
+for a `plan` run and `default` otherwise, denies Claude's edit tools, and counts
+its tool denials. For a
 custom `--task-from-cmd 'claude -p /review …'`, add the required
 `--model` value inside that command.
 
 The `review` and `codex-review` recipes pair a reviewer with a coder. The coder
-can edit its worktree. For opinions only, keep both roles as reviewers and ask
+can edit its worktree. Only `review` makes its reviewer read-only. For opinions
+only, keep both roles as reviewers and ask
 them not to edit files. Use `--sandbox read-only` for Codex or
 `--permission-mode plan` for Claude. Do not change the user's roles or edit
 scope.

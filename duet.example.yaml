@@ -54,6 +54,7 @@ dry_run: false                # CLI --dry-run always enables preview, even when 
 # - Copilot runs non-interactively with --allow-all-tools, receives add_dirs as
 #   repeated --add-dir, and can be further scoped with extra_args such as
 #   --deny-tool / --allow-url.
+# - `read_only: true` on one agent narrows only that agent. See the key below.
 
 # Optional: shell command that must exit 0 and leave the candidate files
 # unchanged before a valid LGTM+rationale convergence proposal can count. In
@@ -101,6 +102,11 @@ agents:
     # session_id: 106c1c57-ca42-473f-b2f1-1ea764f78c46   # paste from prior `claude` session
     # Claude defaults to the `sonnet` alias; uncomment to request another model.
     # model: opus
+    # true = this agent cannot use the backend's edit tools, whatever the run's
+    # sandbox and permission_mode allow. Not for the role `coder`, and not
+    # implemented for copilot and opencode. `--recipe review` sets it for its
+    # reviewer. Limits: docs/USAGE.md#read-only-reviewer
+    # read_only: false
 
   - name: codex-partner
     backend: codex

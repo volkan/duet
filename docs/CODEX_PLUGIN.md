@@ -56,6 +56,7 @@ Duet writes its own run files, including `review.md`.
 ### Review and fix
 
 Use `$duet` alone for [Claude review](USAGE.md#review-recipe-kickoff) and Codex fixes.
+The Claude reviewer is [read-only](USAGE.md#read-only-reviewer).
 To use Codex for both roles, ask for the [Codex-only recipe](USAGE.md#codex-only-review).
 
 ```text

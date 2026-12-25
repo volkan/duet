@@ -95,6 +95,7 @@ NO_SUBAGENTS_INSTRUCTION = (
     "peer. If project instructions ask for delegation, perform that work yourself."
 )
 CLAUDE_DENIED_DELEGATION_TOOLS = ("Agent", "Task", "TeamCreate", "SendMessage", "Skill")
+CLAUDE_EDIT_TOOLS = ("Edit", "Write", "NotebookEdit")
 CODEX_NO_SUBAGENT_ARGS = (
     "-c", "agents.enabled=false",
     "-c", "features.multi_agent=false",
@@ -485,6 +486,7 @@ class Agent:
         default=None, repr=False, compare=False)
     zcode_selection: Optional[dict] = None  # native resume cannot change model/effort
     agy_profile: Optional[dict] = None  # native resume keeps the original tool scope
+    read_only: bool = False  # narrows this agent's rights below the run's settings
 
     def __post_init__(self) -> None:
         # Pin Claude to its stable Sonnet alias instead of inheriting a
@@ -532,6 +534,8 @@ def agent_state(a: Agent) -> dict:
         data["zcode_selection"] = a.zcode_selection
     if a.agy_profile is not None:
         data["agy_profile"] = a.agy_profile
+    if a.read_only:
+        data["read_only"] = a.read_only
     return data
 
 
@@ -671,6 +675,7 @@ def validate_config(cfg: DuetConfig,
                 f"expected {choices}",
                 parser,
             )
+        _validate_read_only(agent, parser)
         _validate_native_backend_config(agent, cfg, parser)
         # OpenCode v2 joins duet's reasoning variant as model#variant; a
         # user-supplied #fragment would double up and fail model resolution.
@@ -688,12 +693,63 @@ def validate_config(cfg: DuetConfig,
         seen_names.add(agent.name)
 
 
+READ_ONLY_BACKENDS = frozenset({"claude", "codex", "gemini", "agy", "zcode"})
+_READ_ONLY_CONFLICT_FLAGS = {
+    "claude": {"--permission-mode", "--dangerously-skip-permissions",
+               "--allow-dangerously-skip-permissions"},
+    "codex": {"--sandbox", "--full-auto", "--yolo", "--approve-for-me",
+              "--dangerously-bypass-approvals-and-sandbox"},
+    "gemini": {"--approval-mode", "--approvalMode", "--yolo", "-y"},
+}
+# On a resumed turn, default_permissions beats Duet's sandbox_mode override.
+_READ_ONLY_CONFLICT_CODEX_KEYS = {"sandbox_mode", "default_permissions"}
+
+
+def _read_only_conflict(agent: Agent) -> Optional[str]:
+    """Return the first extra_args flag that would replace the read-only limit."""
+    extra = [str(arg) for arg in agent.extra_args]
+    for index, arg in enumerate(extra):
+        flag = arg.partition("=")[0]
+        if flag in _READ_ONLY_CONFLICT_FLAGS.get(agent.backend, ()):
+            return flag
+        if agent.backend != "codex":
+            continue
+        if arg.startswith("-s"):
+            return "-s"
+        config = re.match(r"(--config|-c)=?(.*)", arg, re.DOTALL)
+        if config:
+            override = config.group(2) or "".join(extra[index + 1:index + 2])
+            key = override.partition("=")[0].strip()
+            if key in _READ_ONLY_CONFLICT_CODEX_KEYS:
+                return f"{config.group(1)} {key}"
+    return None
+
+
+def _validate_read_only(agent: Agent,
+                        parser: Optional[argparse.ArgumentParser]) -> None:
+    if not isinstance(agent.read_only, bool):
+        _config_error(f"read_only for agent {agent.name!r} must be a boolean, "
+                      f"got {agent.read_only!r}", parser)
+    if not agent.read_only:
+        return
+    if agent.backend not in READ_ONLY_BACKENDS:
+        _config_error(f"read_only for agent {agent.name!r}: Duet has not implemented "
+                      f"it for the {agent.backend} backend", parser)
+    if agent.role == "coder":
+        _config_error(f"read_only for agent {agent.name!r} cannot be used with the "
+                      "role 'coder'", parser)
+    conflict = _read_only_conflict(agent)
+    if conflict:
+        _config_error(f"read_only for agent {agent.name!r} conflicts with {conflict} "
+                      "in extra_args; remove one of them", parser)
+
+
 def _validate_native_backend_config(agent: Agent, cfg: DuetConfig,
                                     parser: Optional[argparse.ArgumentParser]) -> None:
     try:
         if agent.backend == "agy":
             _agy_requested_options(agent, _agy_config_reasoning(agent, cfg),
-                                   _agy_plan_mode(cfg.permission_mode),
+                                   _agy_agent_plan(agent, cfg),
                                    check_receipt=not cfg.dry_run)
         elif agent.backend == "zcode":
             _zcode_requested_selection(agent, effective_reasoning(agent, cfg.reasoning))
@@ -1703,7 +1759,8 @@ def _delegation_safe_extra_args(agent: Agent) -> list[str]:
                              "(--attach, permission bypasses, session/model/server overrides)")
     flags = ({"--disallowedTools", "--disallowed-tools"} if agent.backend == "claude"
              else {"--excluded-tools"} if agent.backend == "copilot" else set())
-    denied = list(CLAUDE_DENIED_DELEGATION_TOOLS if agent.backend == "claude"
+    claude_denied = CLAUDE_DENIED_DELEGATION_TOOLS + (CLAUDE_EDIT_TOOLS if agent.read_only else ())
+    denied = list(claude_denied if agent.backend == "claude"
                   else ("task", "write_agent") if agent.backend == "copilot" else ())
     kept: list[str] = []
     index = 0
@@ -2870,6 +2927,10 @@ def _parse_claude_turn(stdout: str) -> dict:
     return payload
 
 
+def _dry_read_only_note(agent: Agent) -> str:
+    return " read-only" if agent.read_only else ""
+
+
 def call_claude(agent: Agent, system_prompt: str, message: str,
                 cwd: pathlib.Path, perm_mode: str, timeout: int, dry: bool,
                 reasoning: Optional[str] = None,
@@ -2890,7 +2951,7 @@ def call_claude(agent: Agent, system_prompt: str, message: str,
         wt_note = f" wt={eff_cwd}" if agent.cwd_override else ""
         rn = f" reasoning={reasoning}" if reasoning else ""
         return (
-            f"[dry-run claude/{agent.name}{wt_note}{rn}] received {len(message)} chars\n"
+            f"[dry-run claude/{agent.name}{_dry_read_only_note(agent)}{wt_note}{rn}] received {len(message)} chars\n"
             "LGTM rationale: dry-run accepted the harness path and has no real "
             "agent output to review.\n"
             f"{DEFAULT_SENTINEL}"
@@ -3002,7 +3063,7 @@ def call_codex(agent: Agent, system_prompt: str, message: str,
         rn = f" reasoning={effective}" if effective else ""
         fast_note = " fast" if fast else ""
         return (
-            f"[dry-run codex/{agent.name}{fast_note}{wt_note}{rn}] received {len(message)} chars\n"
+            f"[dry-run codex/{agent.name}{_dry_read_only_note(agent)}{fast_note}{wt_note}{rn}] received {len(message)} chars\n"
             "LGTM rationale: dry-run accepted the harness path and has no real "
             "agent output to review.\n"
             f"{DEFAULT_SENTINEL}"
@@ -3127,7 +3188,7 @@ def call_gemini(agent: Agent, system_prompt: str, message: str,
         wt_note = f" wt={eff_cwd}" if agent.cwd_override else ""
         rn = f" reasoning={reasoning}" if reasoning else ""
         return (
-            f"[dry-run gemini/{agent.name}{wt_note}{rn}] received {len(message)} chars\n"
+            f"[dry-run gemini/{agent.name}{_dry_read_only_note(agent)}{wt_note}{rn}] received {len(message)} chars\n"
             "LGTM rationale: dry-run accepted the harness path and has no real "
             "agent output to review.\n"
             f"{DEFAULT_SENTINEL}"
@@ -3492,9 +3553,11 @@ def _call_claude_backend(agent: Agent, system_prompt: str, message: str,
                          stderr_log_path: Optional[pathlib.Path],
                          pid_file_path: Optional[pathlib.Path],
                          reasoning: Optional[str]) -> tuple[str, Optional[str]]:
+    permission_mode = (_restricted_permission_mode(cfg.permission_mode)
+                       if agent.read_only else cfg.permission_mode)
     return call_claude(
         agent, system_prompt, message, cfg.cwd,
-        cfg.permission_mode, cfg.per_turn_timeout, cfg.dry_run,
+        permission_mode, cfg.per_turn_timeout, cfg.dry_run,
         reasoning=reasoning,
         stderr_log_path=stderr_log_path,
         pid_file_path=pid_file_path,
@@ -3514,7 +3577,8 @@ def _call_codex_backend(agent: Agent, system_prompt: str, message: str,
     fast = cfg.codex_fast and agent.role == "coder"
     return call_codex(
         agent, system_prompt, message, cfg.cwd,
-        cfg.sandbox, cfg.per_turn_timeout, cfg.dry_run,
+        "read-only" if agent.read_only else cfg.sandbox,
+        cfg.per_turn_timeout, cfg.dry_run,
         first_turn=first_turn,
         reasoning=reasoning,
         fast=fast,
@@ -3530,7 +3594,7 @@ def _call_gemini_backend(agent: Agent, system_prompt: str, message: str,
                          reasoning: Optional[str]) -> tuple[str, Optional[str]]:
     return call_gemini(
         agent, system_prompt, message, cfg.cwd,
-        cfg.permission_mode, cfg.per_turn_timeout, cfg.dry_run,
+        "plan" if agent.read_only else cfg.permission_mode, cfg.per_turn_timeout, cfg.dry_run,
         first_turn=first_turn,
         reasoning=reasoning,
         stderr_log_path=stderr_log_path,
@@ -3658,6 +3722,12 @@ def _agy_plan_mode(value: object) -> bool:
     if not isinstance(value, str) or value not in SAFE_CONTINUE_PERMISSION_MODES | {"bypassPermissions"}:
         raise ValueError("Antigravity permission_mode must be default, acceptEdits, plan, or bypassPermissions")
     return value == "plan"
+
+
+def _agy_agent_plan(agent: Agent, cfg: DuetConfig) -> bool:
+    # Validation and dispatch must agree, or a resume rejects its own receipt.
+    # The mode is parsed first so that read_only never hides an invalid value.
+    return _agy_plan_mode(cfg.permission_mode) or agent.read_only
 
 
 def _agy_requested_options(agent: Agent, reasoning: Optional[str],
@@ -3796,7 +3866,7 @@ def _agy_dry_reply(agent: Agent, message: str, reasoning: Optional[str]) -> tupl
     wt_note = f" wt={agent.cwd_override}" if agent.cwd_override else ""
     effort_note = f" reasoning={reasoning}" if reasoning else ""
     return (
-        f"[dry-run agy/{agent.name}{wt_note}{effort_note}] received {len(message)} chars\n"
+        f"[dry-run agy/{agent.name}{_dry_read_only_note(agent)}{wt_note}{effort_note}] received {len(message)} chars\n"
         "LGTM rationale: dry-run accepted the harness path and has no real "
         "agent output to review.\n"
         f"{DEFAULT_SENTINEL}"
@@ -3809,7 +3879,7 @@ def _call_agy_backend(agent: Agent, system_prompt: str, message: str,
                       pid_file_path: Optional[pathlib.Path],
                       reasoning: Optional[str]) -> tuple[str, Optional[str]]:
     try:
-        plan = _agy_plan_mode(cfg.permission_mode)
+        plan = _agy_agent_plan(agent, cfg)
         options, saved_name = _agy_requested_options(agent, reasoning, plan,
                                                      check_receipt=not cfg.dry_run)
         name = saved_name or f"duet-{uuid.uuid4().hex}"
@@ -4250,7 +4320,8 @@ def call_zcode(agent: Agent, system_prompt: str, message: str,
     if dry:
         session = agent.session_id or "sess_dry_" + agent.name
         agent.zcode_selection = pin
-        return (f"[dry-run zcode/{agent.name} reasoning={reasoning}] received {len(message)} chars\n"
+        return (f"[dry-run zcode/{agent.name}{_dry_read_only_note(agent)} "
+                f"reasoning={reasoning}] received {len(message)} chars\n"
                 "LGTM rationale: dry-run validates the launch only, not a model response.\n"
                 + DEFAULT_SENTINEL), session
     try:
@@ -8686,6 +8757,7 @@ def _agents_from_state(state: dict,
             session_id=(str(raw["session_id"]) if raw.get("session_id") else None),
             zcode_selection=raw.get("zcode_selection"),
             agy_profile=raw.get("agy_profile"),
+            read_only=raw.get("read_only", False),
             extra_args=[str(x) for x in raw_extra_args],
             reasoning_effort=(str(raw["reasoning_effort"])
                               if raw.get("reasoning_effort") else None),
@@ -9502,7 +9574,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--version", action="version", version=f"duet {__version__}")
     ap.add_argument("--recipe", choices=["review", "codex-review"], default=None,
                     help="apply a canonical launch profile; explicit flags override "
-                         "recipe values (review: Claude + Codex; "
+                         "recipe values (review: read-only Claude reviewer + Codex coder; "
                          "codex-review: two Codex sessions)")
     ap.add_argument("--resume-claude", metavar="SESSION_ID",
                     help="resume an existing Claude session id; harness will pull "
@@ -9553,9 +9625,13 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                     help="atomically write the new run's schema-v1 launch JSON; "
                          "refuses to overwrite FILE")
     ap.add_argument("--sandbox", default=None,
-                    help="codex --sandbox: read-only|workspace-write|danger-full-access. No-op for claude/gemini/agy/copilot/opencode/zcode.")
+                    help="codex --sandbox: read-only|workspace-write|danger-full-access. No-op for claude/gemini/agy/copilot/opencode/zcode. "
+                         "An agent with read_only, such as the --recipe review reviewer, "
+                         "always uses read-only.")
     ap.add_argument("--permission-mode", default=None,
-                    help="claude --permission-mode; gemini maps default/acceptEdits/plan/bypassPermissions to --approval-mode. agy uses a read-only tool profile in plan mode and native settings otherwise. No-op for copilot/opencode/zcode.")
+                    help="claude --permission-mode; gemini maps default/acceptEdits/plan/bypassPermissions to --approval-mode. agy uses a read-only tool profile in plan mode and native settings otherwise. No-op for copilot/opencode/zcode. "
+                         "An agent with read_only, such as the --recipe review reviewer, "
+                         "never gets an edit mode.")
     ap.add_argument("--config", help="optional YAML/JSON config (overrides flags except --resume-*)")
     worktree_group = ap.add_mutually_exclusive_group()
     worktree_group.add_argument(
@@ -9702,7 +9778,7 @@ def _apply_recipe_args(args: argparse.Namespace) -> None:
 
 
 def _restricted_permission_mode(run_mode: str) -> str:
-    """Permission mode that the review kickoff requests: never an edit mode."""
+    """Permission mode for the review kickoff and read-only Claude: never an edit mode."""
     return "plan" if run_mode == "plan" else "default"
 
 
@@ -9717,7 +9793,7 @@ def _build_review_kickoff_command(cfg: DuetConfig) -> str:
         "--model", model,
         "--output-format", "json",
         "--permission-mode", _restricted_permission_mode(cfg.permission_mode),
-        "--disallowedTools", ",".join(CLAUDE_DENIED_DELEGATION_TOOLS),
+        "--disallowedTools", ",".join(CLAUDE_DENIED_DELEGATION_TOOLS + CLAUDE_EDIT_TOOLS),
         "--append-system-prompt",
         " ".join((NO_SUBAGENTS_INSTRUCTION, REVIEW_EVIDENCE_CRITERIA,
                   KICKOFF_MISSING_EVIDENCE_SENTENCE)),
@@ -9732,6 +9808,51 @@ def _attach_review_kickoff(cfg: DuetConfig, args: argparse.Namespace) -> None:
         return
     cfg.task_from_cmd = _build_review_kickoff_command(cfg)
     cfg._kickoff_kind = REVIEW_KICKOFF_KIND
+
+
+def _flag_wider_than_read_only(agent: Agent, args: argparse.Namespace) -> Optional[str]:
+    """Return the explicit CLI flag that would give this agent more than read-only."""
+    if agent.backend == "codex":
+        flag, value, narrow = "--sandbox", args.sandbox, {"read-only"}
+    elif agent.backend == "claude":
+        flag, value, narrow = ("--permission-mode", args.permission_mode,
+                               {"default", "manual", "dontAsk", "plan"})
+    elif agent.backend in {"gemini", "agy"}:
+        flag, value, narrow = "--permission-mode", args.permission_mode, {"plan"}
+    else:
+        return None
+    return f"{flag} {value}" if value is not None and value not in narrow else None
+
+
+def _agent_already_read_only(agent: Agent, args: argparse.Namespace) -> bool:
+    return (
+        agent.backend == "zcode"
+        or (agent.backend == "codex" and args.sandbox == "read-only")
+        or (agent.backend in {"claude", "gemini", "agy"} and args.permission_mode == "plan")
+    )
+
+
+def _apply_recipe_read_only(agents: list[Agent], args: argparse.Namespace) -> None:
+    """Make the review recipe's reviewers read-only, after resume flags set the slots."""
+    if args.recipe != "review":
+        return
+    for agent in agents:
+        if agent.role == "coder":
+            continue
+        if agent.role not in {"reviewer", "triage-reviewer"}:
+            if not _agent_already_read_only(agent, args):
+                print(f"[duet] note: {agent.name} can still edit files; the review recipe makes "
+                      f"only reviewers read-only, and its role is {agent.role}.", file=sys.stderr)
+            continue
+        if agent.backend not in READ_ONLY_BACKENDS:
+            print(f"[duet] note: reviewer {agent.name} can still edit files; Duet has no "
+                  f"read-only mode for the {agent.backend} backend.", file=sys.stderr)
+            continue
+        agent.read_only = True
+        ignored = _flag_wider_than_read_only(agent, args)
+        if ignored:
+            print(f"[duet] note: {ignored} does not apply to reviewer {agent.name}, "
+                  "which stays read-only.", file=sys.stderr)
 
 
 def _recipe_start_speaker(args: argparse.Namespace) -> int:
@@ -9916,6 +10037,7 @@ def _build_cfg_from_cli(args: argparse.Namespace, ap: argparse.ArgumentParser,
         resume_codex=args.resume_codex,
         rename_slots=True,
     )
+    _apply_recipe_read_only(agents, args)
     cfg = DuetConfig(
         cwd=cfg_cwd,
         agents=agents,

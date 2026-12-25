@@ -142,6 +142,245 @@ class TestReviewRecipe(unittest.TestCase):
             self.assertFalse(cfg.require_worktree)
 
 
+class TestReviewRecipeReadOnly(unittest.TestCase):
+    SESSION = "019e16c2-635e-7802-83e8-400e93533d2f"
+
+    def _build(self, *argv: str) -> tuple:
+        parser = duet._build_arg_parser()
+        args = parser.parse_args([*argv, "--task", "x"])
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            duet._validate_run_arguments(args, parser)
+            cfg = duet._build_cfg_from_cli(args, parser, {})
+            duet._validate_ready_config(cfg, parser)
+        return cfg, [line for line in stderr.getvalue().splitlines() if "note:" in line]
+
+    def test_reviewer_is_read_only_in_either_slot(self) -> None:
+        for argv, expected in (
+            ((), [True, False]),
+            (("--lead", "codex:coder", "--partner", "gemini:triage-reviewer"), [False, True]),
+            (("--lead", "claude:reviewer", "--partner", "codex:reviewer"), [True, True]),
+            (("--resume-codex", self.SESSION), [True, False]),
+            (("--lead", "zcode:reviewer", "--lead-model",
+              "account:zai-individual-coding-plan/GLM-5.3"), [True, False]),
+        ):
+            with self.subTest(argv=argv):
+                cfg, notes = self._build("--recipe", "review", *argv)
+                self.assertEqual([agent.read_only for agent in cfg.agents], expected)
+                self.assertEqual(notes, [])
+
+    def test_resume_that_swaps_slots_uses_the_final_roles(self) -> None:
+        cfg, notes = self._build("--recipe", "review", "--lead", "codex:reviewer",
+                                 "--partner", "claude:coder", "--resume-codex", self.SESSION)
+        self.assertEqual([(a.backend, a.role, a.read_only) for a in cfg.agents],
+                         [("claude", "planner", False), ("codex", "coder", False)])
+        self.assertEqual(len(notes), 1)
+        self.assertIn("claude-lead can still edit files", notes[0])
+
+    def test_lead_without_a_reviewer_role_gets_one_note(self) -> None:
+        for argv, expected_name in (
+            (("--lead", "gemini"), "gemini-lead"),
+            (("--lead", "claude:planner"), "claude-lead"),
+        ):
+            with self.subTest(argv=argv):
+                cfg, notes = self._build("--recipe", "review", *argv)
+                self.assertEqual([a.read_only for a in cfg.agents], [False, False])
+                self.assertEqual(len(notes), 1)
+                self.assertIn(f"{expected_name} can still edit files", notes[0])
+
+    def test_lead_without_a_reviewer_role_already_read_only_gets_no_note(self) -> None:
+        for argv in (
+            ("--lead", "zcode", "--lead-model", "account:zai-individual-coding-plan/GLM-5.3"),
+            ("--lead", "claude:planner", "--permission-mode", "plan"),
+            ("--lead", "codex:planner", "--sandbox", "read-only"),
+            ("--lead", "gemini:planner", "--permission-mode", "plan"),
+            ("--lead", "agy:planner", "--permission-mode", "plan"),
+        ):
+            with self.subTest(argv=argv):
+                cfg, notes = self._build("--recipe", "review", *argv)
+                self.assertEqual([a.read_only for a in cfg.agents], [False, False])
+                self.assertEqual(notes, [])
+
+    def test_reviewer_without_backend_support_gets_one_note(self) -> None:
+        for backend in ("copilot", "opencode"):
+            with self.subTest(backend=backend):
+                cfg, notes = self._build("--recipe", "review", "--lead", f"{backend}:reviewer")
+                self.assertFalse(cfg.agents[0].read_only)
+                self.assertEqual(len(notes), 1)
+                self.assertIn(f"{backend}-lead can still edit files", notes[0])
+
+    def test_other_launches_keep_the_run_settings(self) -> None:
+        for argv in (("--recipe", "codex-review"),
+                     ("--lead", "claude:reviewer", "--partner", "copilot:reviewer")):
+            with self.subTest(argv=argv):
+                cfg, notes = self._build(*argv)
+                self.assertEqual([a.read_only for a in cfg.agents], [False, False])
+                self.assertEqual(notes, [])
+
+    def test_explicit_edit_flags_reach_only_the_coder(self) -> None:
+        for backend, flags, option, expected, reply in (
+            ("codex", ("--sandbox", "workspace-write"), "--sandbox",
+             ["read-only", "workspace-write"], "ok"),
+            ("claude", ("--permission-mode", "acceptEdits"), "--permission-mode",
+             ["default", "acceptEdits"], json.dumps({"result": "ok", "session_id": "s"})),
+        ):
+            with self.subTest(backend=backend):
+                cfg, notes = self._build(
+                    "--recipe", "review", "--lead", f"{backend}:reviewer",
+                    "--partner", f"{backend}:coder", "--no-metrics", *flags)
+                with mock.patch.object(duet, "_run", return_value=(0, reply, "")) as run:
+                    for agent in cfg.agents:
+                        duet.call_agent(agent, "msg", cfg, True)
+                commands = [call.args[0] for call in run.call_args_list]
+                self.assertEqual([cmd[cmd.index(option) + 1] for cmd in commands], expected)
+                self.assertEqual(len(notes), 1)
+                self.assertIn(f"{' '.join(flags)} does not apply to reviewer {backend}-lead",
+                              notes[0])
+
+    def test_note_appears_only_when_the_flag_is_wider(self) -> None:
+        for reviewer, flags, count in (
+            ("codex", ("--sandbox", "read-only"), 0),
+            ("codex", ("--permission-mode", "acceptEdits"), 0),
+            ("claude", ("--permission-mode", "default"), 0),
+            ("claude", ("--sandbox", "workspace-write"), 0),
+            ("agy", ("--permission-mode", "plan"), 0),
+            ("agy", ("--permission-mode", "default"), 1),
+            ("gemini", ("--permission-mode", "default"), 1),
+        ):
+            with self.subTest(reviewer=reviewer, flags=flags):
+                _, notes = self._build("--recipe", "review", "--lead", f"{reviewer}:reviewer",
+                                       *flags)
+                self.assertEqual(len(notes), count)
+
+
+class TestReadOnlyConfig(unittest.TestCase):
+    """The same agent entry must behave the same in a config file and in state.json."""
+
+    def _load(self, source: str, agent: dict, *argv: str) -> tuple:
+        """Return (cfg, error text) for one launch; cfg is None after an error."""
+        with tempfile.TemporaryDirectory() as raw:
+            root = pathlib.Path(raw).resolve()
+            data = {"cwd": str(root), "task": "x", "agents": [
+                {"name": "peer", "role": "reviewer", **agent},
+                {"name": "other", "backend": "claude", "role": "coder"},
+            ]}
+            path = root / ("state.json" if source == "state" else "duet.json")
+            path.write_text(json.dumps(data), encoding="utf-8")
+            launch = (["--continue", str(root), "--trust-state"] if source == "state"
+                      else ["--config", str(path)])
+            parser = duet._build_arg_parser()
+            args = parser.parse_args([*launch, "--dry-run", *argv])
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), contextlib.redirect_stdout(io.StringIO()):
+                try:
+                    cfg = duet._config_from_args(args, parser)
+                    duet._validate_ready_config(cfg, parser)
+                except SystemExit:
+                    return None, stderr.getvalue()
+            return cfg, ""
+
+    def _assert_rejected(self, agent: dict, message: str) -> None:
+        for source in ("config", "state"):
+            with self.subTest(source=source, agent=agent):
+                cfg, error = self._load(source, agent)
+                self.assertIsNone(cfg)
+                self.assertIn(message, error)
+
+    def test_value_must_be_a_real_boolean(self) -> None:
+        for value in ("false", "true", 0, 1, None):
+            self._assert_rejected({"backend": "claude", "read_only": value},
+                                  "must be a boolean")
+
+    def test_unsupported_backends_are_rejected(self) -> None:
+        for backend in ("copilot", "opencode"):
+            self._assert_rejected({"backend": backend, "read_only": True},
+                                  f"not implemented it for the {backend} backend")
+
+    def test_coder_role_is_rejected(self) -> None:
+        self._assert_rejected({"backend": "claude", "role": "coder", "read_only": True},
+                              "cannot be used with the role 'coder'")
+
+    def test_resume_flag_cannot_make_a_read_only_agent_the_coder(self) -> None:
+        agent = {"backend": "codex", "read_only": True}
+        self.assertIsNotNone(self._load("config", agent)[0])
+        cfg, error = self._load("config", agent, "--resume-codex",
+                                "019e16c2-635e-7802-83e8-400e93533d2f")
+        self.assertIsNone(cfg)
+        self.assertIn("cannot be used with the role 'coder'", error)
+
+    def test_extra_args_cannot_replace_the_limit(self) -> None:
+        for backend, extra_args, flag in (
+            ("claude", ["--permission-mode", "acceptEdits"], "--permission-mode"),
+            ("claude", ["--permission-mode=acceptEdits"], "--permission-mode"),
+            ("claude", ["--dangerously-skip-permissions"], "--dangerously-skip-permissions"),
+            ("claude", ["--allow-dangerously-skip-permissions"],
+             "--allow-dangerously-skip-permissions"),
+            ("codex", ["--sandbox", "workspace-write"], "--sandbox"),
+            ("codex", ["--sandbox=workspace-write"], "--sandbox"),
+            ("codex", ["-s", "workspace-write"], "-s"),
+            ("codex", ["-s=workspace-write"], "-s"),
+            ("codex", ["-sworkspace-write"], "-s"),
+            ("codex", ["--full-auto"], "--full-auto"),
+            ("codex", ["--yolo"], "--yolo"),
+            ("codex", ["--approve-for-me"], "--approve-for-me"),
+            ("codex", ["--dangerously-bypass-approvals-and-sandbox"],
+             "--dangerously-bypass-approvals-and-sandbox"),
+            ("codex", ["-c", "sandbox_mode=workspace-write"], "-c sandbox_mode"),
+            ("codex", ["-c", ' sandbox_mode = "workspace-write"'], "-c sandbox_mode"),
+            ("codex", ["-c=sandbox_mode=workspace-write"], "-c sandbox_mode"),
+            ("codex", ["-csandbox_mode=workspace-write"], "-c sandbox_mode"),
+            ("codex", ["--config", "sandbox_mode=workspace-write"], "--config sandbox_mode"),
+            ("codex", ["--config=sandbox_mode=workspace-write"], "--config sandbox_mode"),
+            ("codex", ["-c", 'default_permissions=":workspace"'], "-c default_permissions"),
+            ("gemini", ["--approval-mode", "yolo"], "--approval-mode"),
+            ("gemini", ["--approval-mode=yolo"], "--approval-mode"),
+            ("gemini", ["--approvalMode", "yolo"], "--approvalMode"),
+            ("gemini", ["--approvalMode=yolo"], "--approvalMode"),
+            ("gemini", ["--yolo"], "--yolo"),
+            ("gemini", ["-y"], "-y"),
+        ):
+            self._assert_rejected(
+                {"backend": backend, "read_only": True,
+                 "extra_args": ["--debug", *extra_args]},
+                f"conflicts with {flag} in extra_args")
+
+    def test_other_extra_args_and_agents_without_the_key_still_load(self) -> None:
+        network = ["-c", "sandbox_workspace_write.network_access=true"]
+        for source in ("config", "state"):
+            for agent, expected in (
+                ({"backend": "codex", "read_only": True, "extra_args": network}, True),
+                ({"backend": "codex", "read_only": False, "extra_args": ["--yolo"]}, False),
+                ({"backend": "codex", "extra_args": ["-s", "read-only"]}, False),
+            ):
+                with self.subTest(source=source, agent=agent):
+                    cfg, error = self._load(source, agent)
+                    self.assertEqual(error, "")
+                    self.assertIs(cfg.agents[0].read_only, expected)
+
+    def test_continue_restores_the_limit_without_trust_state(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            root = pathlib.Path(raw).resolve()
+            agents = [duet.Agent("peer", "claude", role="reviewer", read_only=True),
+                      duet.Agent("other", "claude", role="coder")]
+            (root / "state.json").write_text(json.dumps(
+                {"cwd": str(root), "agents": [duet.agent_state(a) for a in agents]}),
+                encoding="utf-8")
+            parser = duet._build_arg_parser()
+            args = parser.parse_args(["--continue", str(root), "--task", "x"])
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                cfg = duet._config_from_args(args, parser)
+        self.assertEqual([a.read_only for a in cfg.agents], [True, False])
+
+    def test_state_round_trip_stores_only_a_true_value(self) -> None:
+        for value in (True, False):
+            with self.subTest(value=value):
+                saved = duet.agent_state(
+                    duet.Agent("peer", "claude", role="reviewer", read_only=value))
+                self.assertEqual("read_only" in saved, value)
+                cfg, _ = self._load("state", json.loads(json.dumps(saved)))
+                self.assertIs(cfg.agents[0].read_only, value)
+
+
 class TestCodexReviewRecipe(unittest.TestCase):
     def _cfg(self, *argv: str) -> duet.DuetConfig:
         parser = duet._build_arg_parser()
@@ -2235,7 +2474,8 @@ class TestReviewKickoffCommand(unittest.TestCase):
         self.assertEqual(cfg._kickoff_kind, duet.REVIEW_KICKOFF_KIND)
         self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
         denied = cmd[cmd.index("--disallowedTools") + 1].split(",")
-        self.assertEqual(tuple(denied), duet.CLAUDE_DENIED_DELEGATION_TOOLS)
+        self.assertEqual(tuple(denied), duet.CLAUDE_DENIED_DELEGATION_TOOLS
+                         + ("Edit", "Write", "NotebookEdit"))
         prompt = cmd[cmd.index("--append-system-prompt") + 1]
         self.assertEqual(prompt, " ".join((
             duet.NO_SUBAGENTS_INSTRUCTION, duet.REVIEW_EVIDENCE_CRITERIA,
