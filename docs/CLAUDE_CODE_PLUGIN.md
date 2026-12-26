@@ -33,7 +33,8 @@ For a review without edits, name the target and ask for two reviewers.
 ```
 
 For a review **with fixes**, run `/duet:duet` alone. Claude starts with
-[`/review`](USAGE.md#review-recipe-kickoff). Codex works in a separate
+[`/review`](USAGE.md#review-recipe-kickoff) and stays
+[read-only](USAGE.md#read-only-reviewer). Codex works in a separate
 Git worktree. The default limit is six turns.
 
 To start with a command, quote it and put the Duet options after it.
@@ -69,8 +70,9 @@ Open the shell details in Claude Code's auto mode to see the command.
 
 Check [run status](USAGE.md#--status-run_dir_or_id) and
 [denied tools](USAGE.md#stop-conditions-and-force-prompt) before you rely on a result.
-Claude can edit an added worktree under `acceptEdits`.
-For read-only Claude work, use [`--permission-mode plan`](USAGE.md#access-to-the-worktree-from-the-other-agent).
+The reviewer in the `review` recipe is [read-only](USAGE.md#read-only-reviewer).
+In other launches, Claude can edit an added worktree under `acceptEdits`.
+For read-only Claude work there, use [`--permission-mode plan`](USAGE.md#access-to-the-worktree-from-the-other-agent).
 
 ## Custom launches and results
 
