@@ -57,6 +57,7 @@ Duet passes [command output](USAGE.md#drive-duet-from-any-tool-any-folder) as ta
 
 Use `provider/model` without a `#variant` suffix. Set `--reasoning` for
 both agents or [`reasoning_effort` per agent](../plugins/duet/skills/duet/SKILL.md#config-file-runs-per-agent-model-and-effort).
+For extra config keys, give the skill a [local reference](INSTALLATION.md#custom-launches).
 Duet passes exact IDs to the backend even if discovery omits them.
 It reports a rejected model without choosing another.
 
@@ -66,30 +67,14 @@ It reports a rejected model without choosing another.
 | v2 with a model | `-m provider/model#<level>` |
 | v2 without a model | OpenCode chooses its default. Duet prints a note. Only `high`, `xhigh`, and `max` add prompt guidance. |
 
-For v2, check the model's variants in the agent's working directory.
-Use the same local service for both commands. The first can start that service.
+Duet runs OpenCode v2 with [`--standalone`](https://opencode.ai/docs/cli/#background-service).
+The peer checks the requested effort when its turn starts. The skill skips
+the shared service because it can use different settings.
 
-```sh
-opencode models
-opencode api model.list --param "location[directory]=$PWD"
-```
-
-Check that the service and agent use the same provider, model settings,
-and environment, including `OPENCODE_CONFIG_CONTENT`. A running service
-does not inherit later changes. If you cannot confirm a match, support is unknown.
-
-In `data`, match `providerID` and `id`. Read only `variants[].id` for effort levels.
-
-- If the service, command, or entry is missing, support is unknown.
-  The same applies if `variants` is missing or is not an array.
-- An empty array (`variants: []`) means the model supports no named levels.
-- If the level is absent or you get `Variant unavailable`, report the returned IDs.
-  On Duet's scale (`minimal < low < medium < high < xhigh < max`),
-  suggest the nearest level above the request, then the highest below if needed.
-  If none match, Duet cannot select those variants. Never map `none`,
-  `thinking`, `default`, or `null` to a level.
-
-Keep the requested effort until the user approves a change or omission.
+If OpenCode reports `Variant unavailable`, check the transcript for
+`[duet] AGENT ERROR`. OpenCode can exit with code 0 after an error.
+Use only the alternatives it lists. If it lists none, support for other
+levels is unknown. The skill asks before changing or dropping the level.
 See [model selection](../plugins/duet/skills/duet/SKILL.md#model-selection)
 and [v2 clone limits](USAGE.md#where-the-worktree-lives).
 

@@ -82,6 +82,7 @@ The skill keeps your exact IDs even if the catalog omits them.
 It reports errors without switching models. See
 [per-agent settings](../plugins/duet/skills/duet/SKILL.md#config-file-runs-per-agent-model-and-effort)
 and [OpenCode model limits](OPENCODE_PLUGIN.md#opencode-peer-models).
+For extra config keys, give Codex a [local reference](INSTALLATION.md#custom-launches).
 
 ## Approval and escalation
 

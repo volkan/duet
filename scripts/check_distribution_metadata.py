@@ -306,10 +306,19 @@ def _assert_codex_plugin_metadata(
         _fail("docs/CODEX_PLUGIN.md must exist for the Codex plugin")
 
 
+def _assert_local_skill_inputs(skill_text: str) -> None:
+    if re.search(r"https?://", skill_text, re.IGNORECASE):
+        _fail("Keep the shared Duet skill self-contained. Put web links in the host guides.")
+    commands = re.sub(r"""\\\r?\n|['"]""", "", skill_text)
+    if re.search(r"\bopencode\s+(?:models\b|api\s+model\.list\b)", commands):
+        _fail("Let the OpenCode v2 peer validate effort without a separate model lookup.")
+
+
 def _assert_shared_skill() -> None:
     if not SHARED_SKILL.exists():
         _fail("plugins/duet/skills/duet/SKILL.md must exist for all agent integrations")
     skill_text = SHARED_SKILL.read_text(encoding="utf-8")
+    _assert_local_skill_inputs(skill_text)
     _assert_conditional_worktree_defaults(
         skill_text,
         "plugins/duet/skills/duet/SKILL.md",

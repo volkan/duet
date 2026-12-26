@@ -39,6 +39,12 @@ staged skill snapshot before each commit, use `make install-skill-security-hook`
 The installer does not replace an existing hook or a configured `core.hooksPath`.
 Native approval and published audits remain separate from this check.
 
+`make distribution-check` also rejects HTTP and HTTPS links in the shared
+Duet skill. Keep web links in the host guides so changes to remote files
+cannot change how the skill sets up a run.
+The same check rejects direct OpenCode model lookup commands in the skill.
+These commands can start a shared service outside the peer's private session.
+
 The offline scanner checks deterministic W007 and W012 patterns plus file,
 symlink, and index safety. W007 flags secret literals and shell, Python, or
 JavaScript credential output. W012 flags remote execution and unreviewed remote catalog or

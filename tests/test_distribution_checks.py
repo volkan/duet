@@ -1,4 +1,4 @@
-"""Exercise the privacy gate without using any real addresses."""
+"""Exercise the distribution checks with local fixtures."""
 import contextlib
 import hashlib
 import io
@@ -8,6 +8,32 @@ import unittest
 from unittest import mock
 
 from scripts import check_distribution_metadata as metadata
+
+
+class TestSharedSkillInputs(unittest.TestCase):
+    def test_external_inputs_are_rejected(self):
+        for text, reason in (
+            ("Read <https://example.invalid/blob/main/duet.example.yaml>.", "self-contained"),
+            ("See [usage](HTTPS://example.invalid/docs/USAGE.md).", "self-contained"),
+            ("opencode models", "model lookup"),
+            ("opencode api model.list --param location", "model lookup"),
+            ('Run `opencode api "model.list"`.', "model lookup"),
+            ("'opencode' 'models'", "model lookup"),
+            ("opencode api \\\n    model.list", "model lookup"),
+            ("opencode \\\n  models", "model lookup"),
+        ):
+            with self.subTest(text=text):
+                error = io.StringIO()
+                with contextlib.redirect_stderr(error), self.assertRaises(SystemExit):
+                    metadata._assert_local_skill_inputs(text)
+                self.assertIn(reason, error.getvalue())
+
+    def test_local_references_and_peer_commands_are_allowed(self):
+        metadata._assert_local_skill_inputs(
+            "Use `duet --help` and the local `duet.example.yaml`.\n"
+            "opencode run --help\nopencode debug config --standalone\n"
+            "opencode run --standalone -m provider/model#high"
+        )
 
 
 class TestDistributionPrivacyGate(unittest.TestCase):
