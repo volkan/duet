@@ -76,6 +76,7 @@ For read-only Claude work there, use [`--permission-mode plan`](USAGE.md#access-
 
 ## Custom launches and results
 
+For a custom config, use the [local launch settings](INSTALLATION.md#custom-launches).
 See [custom commands](../plugins/duet/skills/duet/SKILL.md#upstream-command)
 for worktree options. Open `review.md` for findings and checks.
 [Continue an open finding](FINDINGS.md#continue-an-unresolved-finding)

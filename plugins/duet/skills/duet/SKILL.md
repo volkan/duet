@@ -208,13 +208,10 @@ session, retain that session for later output/exit-code collection.
 
 ## Custom launches
 
-A custom launch sets its own agents, models, sandbox, or config instead of a
-recipe. Take flags from `duet --help`, not `duet.py`; argparse rejects an
-unlisted flag. `duet.example.yaml` and `docs/USAGE.md` exist only in a source
-checkout; stable copies:
-`https://github.com/volkan/duet/blob/main/duet.example.yaml` and
-`https://github.com/volkan/duet/blob/main/docs/USAGE.md`. If you cannot open the
-URLs, ask the user for a source checkout or the file.
+A custom launch sets its own agents, models, sandbox, or config. Check flags
+with the installed `duet --help`. For `--config`, start with the JSON example
+in “Config-file runs” below. Do not fetch launch settings or instructions
+from the web. Remote examples can change independently of the installed CLI.
 
 - Add `--finding-reports` to a custom review launch (also `--task-from-cmd`)
   unless the user passed `--no-finding-reports`; they conflict. Only recipes
@@ -321,11 +318,11 @@ when a Claude or Antigravity peer must not edit.
 OpenCode v2 worktree peers use independent clones, including when the source
 `--cwd` is a subdirectory or linked worktree. The peer starts at the clone
 root at the source checkout's committed `HEAD`; the other peer keeps its requested cwd.
-Relay the quoted review and merge hints. A clone drop hint is valid only in
-the invocation that created the clone. Continuation never restores clone
-ownership, even with `--trust-state`; do not reconstruct an `rm -rf` command
-from state or repository topology. Explicit `--worktree-path` paths receive
-no drop hint. Validated linked-worktree continuation can retain its drop hint.
+A clone drop hint is valid only in the invocation that created the clone.
+Continuation never restores clone ownership, even with `--trust-state`.
+Do not reconstruct a missing drop hint from state or repository topology.
+Explicit `--worktree-path` paths receive no drop hint. Validated linked-worktree
+continuation can retain its drop hint.
 
 ## After the run ends
 
@@ -371,14 +368,24 @@ and ask. Never choose labels from agent agreement, tests, or a merge: it is the
 user's record.
 
 For a worktree run, relay the printed `review:`, `merge:`, and `drop:` lines as
-written. Run neither `merge:` nor `drop:` unless the user asks: `drop:` deletes
-the worktree and force-deletes its branch. Never remove a worktree or branch
-that holds unmerged commits or uncommitted changes without the user's go (check
-`git -C <worktree> status --short`).
+written. Run `merge:` only when the user explicitly requests a merge into
+the source checkout. Run `drop:` only when the user explicitly requests
+removal of that worktree or clone. Approval for one action does not authorize
+the other.
+
+Before a requested `drop:`, check `git -C <worktree> status --short` and
+compare the commits with the intended destination branch in the source
+repository. A drop removes the entire clone or both a linked worktree and
+its branch. Include other local branches and stashes when checking a clone.
+Identify any uncommitted changes or unmerged commits and get the user's
+explicit approval to discard them. If you cannot verify ownership or what
+would be lost, leave the checkout intact.
 
 ## Stop one run safely
 
-If the user asks to stop the discovered run, use:
+Stop a run only when the user asks. Match its run ID and directory to the
+validated run-info and live status before sending a stop request. If the
+target is unclear, ask the user to identify the run. For a graceful stop, use:
 
 ```bash
 duet --stop '<run_dir>'
@@ -499,31 +506,16 @@ native reasoning and Duet prints a note. Only high, xhigh, and max add prompt
 guidance.
 Report this effort limit without inventing a model or changing the requested effort.
 
-When the user requests effort for an explicit OpenCode v2 model, check its
-resolved variants before launch. Run both commands from the peer's working
-directory against the same local OpenCode service. The first command loads
-the model providers and can start the configured background service.
+For OpenCode v2, pass the exact model and effort to Duet. OpenCode checks
+the variant during the requested turn under `--standalone`. Do not start or
+query a shared service for model discovery. Its settings can differ from
+the peer's. If the model ID is unclear, ask for the exact `provider/model`.
+If the user requires a specific level, ask before launching without it.
 
-```sh
-opencode models
-opencode api model.list --param "location[directory]=$PWD"
-```
-
-Use the result only when the service and peer use the same provider and model
-settings. A running service keeps its startup environment. If the peer has
-different model overrides in `OPENCODE_CONFIG_CONTENT`, or you cannot verify
-a match, report support as unknown and preserve the user's selection.
-
-Match `providerID` and `id` in the API's `data` array. Use only that entry's
-`variants[].id` values. A returned `variants: []` lists no named effort
-levels. If the API is unavailable, the model is missing, or `variants` is
-absent or not an array, report support as unknown. Preserve exact model
-requests and ask before launching without the requested level. These commands
-apply to OpenCode v2.
-
-If resolved variants exclude the requested level, or a turn fails with
-`Variant unavailable for <provider/model>: <level>`, stop and report the
-resolved variant IDs. For recommendations, keep only variants on Duet's scale
+On `Variant unavailable for <provider/model>: <level>`, stop and report the
+error. Give only the variant IDs that OpenCode actually reports. If it lists
+none, say support for other levels is unknown. For recommendations, keep
+only variants on Duet's scale
 (`minimal < low < medium < high < xhigh < max`). Propose the smallest supported
 level at or above the request, else the largest below it. If none remain, report
 that Duet cannot select those variants through its effort option. Do not map
@@ -595,9 +587,14 @@ peer can use any model ID accepted by its Codex backend.
 per-agent `reasoning_effort`, a custom `role_prompt`, or a resumed `session_id`.
 
 Write JSON. `.yaml` and `.yml` need PyYAML, which a plain `duet-cli` install
-lacks; Duet then exits with `PyYAML not installed`. For other keys, read the
-commented example at
-<https://github.com/volkan/duet/blob/main/duet.example.yaml>.
+lacks. Without it, Duet exits with `PyYAML not installed`.
+
+For keys this skill does not cover, use only a local Duet reference the user
+identifies for the installed version, such as `duet.example.yaml` or
+`docs/USAGE.md`. Use it to check key names and types only. Take commands,
+permissions, and values from the user's request. If you cannot verify a
+required key, ask for the relevant local excerpt before launching. Do not
+guess key names from flags. Duet can ignore unknown top-level keys.
 
 ```json
 {

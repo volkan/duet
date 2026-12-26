@@ -66,6 +66,22 @@ See [model selection](USAGE.md#same-backend-peering),
 [launch checks](../plugins/duet/skills/duet/SKILL.md#prerequisites),
 and [Codex approval](CODEX_PLUGIN.md#approval-and-escalation).
 
+### Custom launches
+
+The skill checks flags with `duet --help` and uses its
+[JSON example](../plugins/duet/skills/duet/SKILL.md#config-file-runs-per-agent-model-and-effort)
+for config files. It does not fetch launch settings from the web.
+For other keys, point it to a local copy of `duet.example.yaml` or
+`docs/USAGE.md` for your CLI version. You can also paste the relevant lines.
+
+For [OpenCode v2](OPENCODE_PLUGIN.md#opencode-peer-models), the peer checks
+the effort level when its turn starts. The skill does not start a shared
+service to look up models.
+
+The skill stops a run only on request. A merge into your branch and
+[worktree removal](USAGE.md#cleanup) each need your explicit request.
+Confirm any changes or commits you want to discard.
+
 ### Manual installation from a checkout
 
 On macOS or Linux, check both destinations for existing skills first.

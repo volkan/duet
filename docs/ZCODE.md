@@ -10,6 +10,7 @@ Install the [shared skill](INSTALLATION.md#shared-skill). In ZCode, type
 `/skill duet` followed by your task or options. Name the review target
 and say whether you want [findings only](USAGE.md#review-only)
 or [fixes](../README.md#review-and-fix).
+For extra config keys, give ZCode a [local reference](INSTALLATION.md#custom-launches).
 
 For a `/duet` shortcut, use your checkout's absolute path.
 Run these commands from the target project.
