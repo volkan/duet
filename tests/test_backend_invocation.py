@@ -239,14 +239,6 @@ class TestReadOnlyInvocation(unittest.TestCase):
                     else:
                         self.assertEqual(cmd[-3:-1], ["-c", f'sandbox_mode="{sandbox}"'])
 
-    def test_gemini_uses_plan_approval_mode(self) -> None:
-        reply = json.dumps({"response": "ok", "session_id": "gemini-sid"})
-        for read_only, expected in ((False, "auto_edit"), (True, "plan")):
-            for session in (None, "gemini-sid"):
-                with self.subTest(read_only=read_only, session=session):
-                    cmd = self._command("gemini", reply, read_only=read_only, session=session)
-                    self.assertEqual(cmd[cmd.index("--approval-mode") + 1], expected)
-
 
 class TestOpenCodeInvocation(unittest.TestCase):
     def test_legacy_launch_preserves_custom_agent_and_resumes_by_session(self) -> None:

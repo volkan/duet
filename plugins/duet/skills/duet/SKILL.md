@@ -128,7 +128,7 @@ Claude's edit tools, and counts its tool denials.
 
 The recipe's reviewer is read-only in either slot. An explicit `--sandbox` or
 `--permission-mode` cannot give it edit rights; the coder keeps the settings of
-the run. A Copilot or OpenCode reviewer, or a non-reviewer such as `planner`
+the run. A Gemini, Copilot, or OpenCode reviewer, or a non-reviewer such as `planner`
 outside read-only settings, can still edit files; relay Duet's note about it. A read-only Codex reviewer
 cannot run tests that write files, and a read-only Antigravity reviewer cannot
 run commands, so the coder must run those checks. The user's own Claude allow

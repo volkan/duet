@@ -695,9 +695,11 @@ expect "codex-fast partial note" 0 bash -c '
 
 # The review recipe's reviewer is read-only; the coder is not.
 expect "review recipe tags only the reviewer read-only" 0 bash -c '
-  out=$("$1" --recipe review --task "x" --cwd "$2" --no-worktree --no-recap --dry-run)
+  out=$("$1" --recipe review --task "x" --cwd "$2" --no-worktree --no-recap --dry-run) || exit 1
   echo "$out" | grep -q "\[dry-run claude/claude-lead read-only" \
     || { echo "reviewer is not tagged read-only"; echo "$out"; exit 1; }
+  echo "$out" | grep -q "\[dry-run codex/codex-partner\]" \
+    || { echo "missing untagged coder dry-run line"; echo "$out"; exit 1; }
   echo "$out" | grep -q "\[dry-run codex/codex-partner.* read-only" \
     && { echo "coder is tagged read-only"; echo "$out"; exit 1; }
   exit 0

@@ -104,7 +104,7 @@ agents:
     # model: opus
     # true = this agent cannot use the backend's edit tools, whatever the run's
     # sandbox and permission_mode allow. Not for the role `coder`, and not
-    # implemented for copilot and opencode. `--recipe review` sets it for its
+    # implemented for gemini, copilot, and opencode. `--recipe review` sets it for its
     # reviewer. Limits: docs/USAGE.md#read-only-reviewer
     # read_only: false
 

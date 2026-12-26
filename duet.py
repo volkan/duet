@@ -693,13 +693,13 @@ def validate_config(cfg: DuetConfig,
         seen_names.add(agent.name)
 
 
-READ_ONLY_BACKENDS = frozenset({"claude", "codex", "gemini", "agy", "zcode"})
+READ_ONLY_BACKENDS = frozenset({"claude", "codex", "agy", "zcode"})
 _READ_ONLY_CONFLICT_FLAGS = {
     "claude": {"--permission-mode", "--dangerously-skip-permissions",
                "--allow-dangerously-skip-permissions"},
-    "codex": {"--sandbox", "--full-auto", "--yolo", "--approve-for-me",
+    "codex": {"--sandbox", "--full-auto", "--yolo", "--not-so-yolo",
+              "--approve-for-me",
               "--dangerously-bypass-approvals-and-sandbox"},
-    "gemini": {"--approval-mode", "--approvalMode", "--yolo", "-y"},
 }
 # On a resumed turn, default_permissions beats Duet's sandbox_mode override.
 _READ_ONLY_CONFLICT_CODEX_KEYS = {"sandbox_mode", "default_permissions"}
@@ -728,8 +728,7 @@ def _read_only_conflict(agent: Agent) -> Optional[str]:
 def _validate_read_only(agent: Agent,
                         parser: Optional[argparse.ArgumentParser]) -> None:
     if not isinstance(agent.read_only, bool):
-        _config_error(f"read_only for agent {agent.name!r} must be a boolean, "
-                      f"got {agent.read_only!r}", parser)
+        _config_error(f"read_only for agent {agent.name!r} must be a boolean", parser)
     if not agent.read_only:
         return
     if agent.backend not in READ_ONLY_BACKENDS:
@@ -3188,7 +3187,7 @@ def call_gemini(agent: Agent, system_prompt: str, message: str,
         wt_note = f" wt={eff_cwd}" if agent.cwd_override else ""
         rn = f" reasoning={reasoning}" if reasoning else ""
         return (
-            f"[dry-run gemini/{agent.name}{_dry_read_only_note(agent)}{wt_note}{rn}] received {len(message)} chars\n"
+            f"[dry-run gemini/{agent.name}{wt_note}{rn}] received {len(message)} chars\n"
             "LGTM rationale: dry-run accepted the harness path and has no real "
             "agent output to review.\n"
             f"{DEFAULT_SENTINEL}"
@@ -3594,7 +3593,7 @@ def _call_gemini_backend(agent: Agent, system_prompt: str, message: str,
                          reasoning: Optional[str]) -> tuple[str, Optional[str]]:
     return call_gemini(
         agent, system_prompt, message, cfg.cwd,
-        "plan" if agent.read_only else cfg.permission_mode, cfg.per_turn_timeout, cfg.dry_run,
+        cfg.permission_mode, cfg.per_turn_timeout, cfg.dry_run,
         first_turn=first_turn,
         reasoning=reasoning,
         stderr_log_path=stderr_log_path,
@@ -9817,7 +9816,7 @@ def _flag_wider_than_read_only(agent: Agent, args: argparse.Namespace) -> Option
     elif agent.backend == "claude":
         flag, value, narrow = ("--permission-mode", args.permission_mode,
                                {"default", "manual", "dontAsk", "plan"})
-    elif agent.backend in {"gemini", "agy"}:
+    elif agent.backend == "agy":
         flag, value, narrow = "--permission-mode", args.permission_mode, {"plan"}
     else:
         return None
@@ -9828,7 +9827,7 @@ def _agent_already_read_only(agent: Agent, args: argparse.Namespace) -> bool:
     return (
         agent.backend == "zcode"
         or (agent.backend == "codex" and args.sandbox == "read-only")
-        or (agent.backend in {"claude", "gemini", "agy"} and args.permission_mode == "plan")
+        or (agent.backend in {"claude", "agy"} and args.permission_mode == "plan")
     )
 
 

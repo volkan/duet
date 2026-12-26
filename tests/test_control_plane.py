@@ -158,7 +158,7 @@ class TestReviewRecipeReadOnly(unittest.TestCase):
     def test_reviewer_is_read_only_in_either_slot(self) -> None:
         for argv, expected in (
             ((), [True, False]),
-            (("--lead", "codex:coder", "--partner", "gemini:triage-reviewer"), [False, True]),
+            (("--lead", "codex:coder", "--partner", "claude:triage-reviewer"), [False, True]),
             (("--lead", "claude:reviewer", "--partner", "codex:reviewer"), [True, True]),
             (("--resume-codex", self.SESSION), [True, False]),
             (("--lead", "zcode:reviewer", "--lead-model",
@@ -181,6 +181,7 @@ class TestReviewRecipeReadOnly(unittest.TestCase):
         for argv, expected_name in (
             (("--lead", "gemini"), "gemini-lead"),
             (("--lead", "claude:planner"), "claude-lead"),
+            (("--lead", "gemini:planner", "--permission-mode", "plan"), "gemini-lead"),
         ):
             with self.subTest(argv=argv):
                 cfg, notes = self._build("--recipe", "review", *argv)
@@ -193,7 +194,6 @@ class TestReviewRecipeReadOnly(unittest.TestCase):
             ("--lead", "zcode", "--lead-model", "account:zai-individual-coding-plan/GLM-5.3"),
             ("--lead", "claude:planner", "--permission-mode", "plan"),
             ("--lead", "codex:planner", "--sandbox", "read-only"),
-            ("--lead", "gemini:planner", "--permission-mode", "plan"),
             ("--lead", "agy:planner", "--permission-mode", "plan"),
         ):
             with self.subTest(argv=argv):
@@ -202,7 +202,7 @@ class TestReviewRecipeReadOnly(unittest.TestCase):
                 self.assertEqual(notes, [])
 
     def test_reviewer_without_backend_support_gets_one_note(self) -> None:
-        for backend in ("copilot", "opencode"):
+        for backend in ("gemini", "copilot", "opencode"):
             with self.subTest(backend=backend):
                 cfg, notes = self._build("--recipe", "review", "--lead", f"{backend}:reviewer")
                 self.assertFalse(cfg.agents[0].read_only)
@@ -245,7 +245,6 @@ class TestReviewRecipeReadOnly(unittest.TestCase):
             ("claude", ("--sandbox", "workspace-write"), 0),
             ("agy", ("--permission-mode", "plan"), 0),
             ("agy", ("--permission-mode", "default"), 1),
-            ("gemini", ("--permission-mode", "default"), 1),
         ):
             with self.subTest(reviewer=reviewer, flags=flags):
                 _, notes = self._build("--recipe", "review", "--lead", f"{reviewer}:reviewer",
@@ -290,9 +289,16 @@ class TestReadOnlyConfig(unittest.TestCase):
         for value in ("false", "true", 0, 1, None):
             self._assert_rejected({"backend": "claude", "read_only": value},
                                   "must be a boolean")
+        overlong = "x" * 200
+        for source in ("config", "state"):
+            with self.subTest(source=source, value="overlong"):
+                cfg, error = self._load(source, {"backend": "claude", "read_only": overlong})
+                self.assertIsNone(cfg)
+                self.assertIn("must be a boolean", error)
+                self.assertNotIn("x" * 20, error)
 
     def test_unsupported_backends_are_rejected(self) -> None:
-        for backend in ("copilot", "opencode"):
+        for backend in ("gemini", "copilot", "opencode"):
             self._assert_rejected({"backend": backend, "read_only": True},
                                   f"not implemented it for the {backend} backend")
 
@@ -322,6 +328,7 @@ class TestReadOnlyConfig(unittest.TestCase):
             ("codex", ["-sworkspace-write"], "-s"),
             ("codex", ["--full-auto"], "--full-auto"),
             ("codex", ["--yolo"], "--yolo"),
+            ("codex", ["--not-so-yolo"], "--not-so-yolo"),
             ("codex", ["--approve-for-me"], "--approve-for-me"),
             ("codex", ["--dangerously-bypass-approvals-and-sandbox"],
              "--dangerously-bypass-approvals-and-sandbox"),
@@ -332,12 +339,6 @@ class TestReadOnlyConfig(unittest.TestCase):
             ("codex", ["--config", "sandbox_mode=workspace-write"], "--config sandbox_mode"),
             ("codex", ["--config=sandbox_mode=workspace-write"], "--config sandbox_mode"),
             ("codex", ["-c", 'default_permissions=":workspace"'], "-c default_permissions"),
-            ("gemini", ["--approval-mode", "yolo"], "--approval-mode"),
-            ("gemini", ["--approval-mode=yolo"], "--approval-mode"),
-            ("gemini", ["--approvalMode", "yolo"], "--approvalMode"),
-            ("gemini", ["--approvalMode=yolo"], "--approvalMode"),
-            ("gemini", ["--yolo"], "--yolo"),
-            ("gemini", ["-y"], "-y"),
         ):
             self._assert_rejected(
                 {"backend": backend, "read_only": True,

@@ -154,7 +154,7 @@ handoff on its first fresh turn. `seen_first_turn` covers resumed sessions and s
 the limit on every call and never change `cfg`: Claude gets
 `_restricted_permission_mode` plus `CLAUDE_EDIT_TOOLS` in
 `_delegation_safe_extra_args`, Codex the `read-only` sandbox on fresh and
-resumed turns, Gemini `plan`. ZCode is always read-only. Antigravity uses
+resumed turns. ZCode is always read-only. Antigravity uses
 `_agy_agent_plan` in validation and in dispatch; both must agree, or
 `--continue` rejects the saved receipt. `_validate_read_only` runs in
 `validate_config`, so config files, `state.json`, and resume moves fail before a
@@ -229,7 +229,7 @@ Codex-only review without edits. For a Codex-only review and fix, it selects
 For `review` only, `_apply_recipe_read_only` sets `read_only` on every `reviewer`
 and `triage-reviewer` with a supported backend. Call it after
 `apply_resume_overrides`, because a resume flag can change the roles. It prints
-one note for a Copilot or OpenCode reviewer, one for a role that is neither
+one note for a Gemini, Copilot, or OpenCode reviewer, one for a role that is neither
 reviewer nor coder when its backend and flags still allow edits, and one when an explicit
 `--sandbox` or `--permission-mode` is wider than the reviewer's limit.
 
@@ -466,7 +466,7 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
 - **JSON `session_id` is required.** `gemini -p ... --output-format json` must include top-level `session_id`; duet stops with `agent_error` if it is absent because multi-turn memory would be unsafe. There is no `--resume-gemini` shortcut yet; use `--continue` from `state.json` or YAML `session_id:` for resumed Gemini agents.
 - **Large prompts use stdin.** Duet sends combined prompts over 64 KiB to Gemini with `-p ""`. It rejects input beyond the CLI’s 8 MiB stdin limit to prevent truncation.
 - **No effort flag.** Gemini receives the high/xhigh/max prompt nudges but no backend reasoning argument.
-- **Safety flags differ.** `--sandbox` is Codex-only. Gemini maps duet's `permission_mode` to `--approval-mode`: `default`, `auto_edit` for `acceptEdits`, `plan`, or `yolo` for `bypassPermissions`. A `read_only` agent always gets `plan`. `add_dirs:` becomes repeated `--include-directories`.
+- **Safety flags differ.** `--sandbox` is Codex-only. Gemini maps duet's `permission_mode` to `--approval-mode`: `default`, `auto_edit` for `acceptEdits`, `plan`, or `yolo` for `bypassPermissions`. `read_only` is a config error. `add_dirs:` becomes repeated `--include-directories`.
 - **Trusted-folder gate.** The Gemini CLI refuses to run in an untrusted directory (e.g. a fresh `/tmp` fixture), exiting 55 with "not running in a trusted directory"; duet surfaces this cleanly as `agent_error`. It is a Gemini policy, not a duet bug. For real Gemini runs in untrusted/temp cwds, export `GEMINI_CLI_TRUST_WORKSPACE=true` (or run in a trusted dir, or pass a per-agent `extra_args` trust opt-in). Real-loop tests that target Gemini in `/tmp` need this.
 
 ## Copilot-specific quirks

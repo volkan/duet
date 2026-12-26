@@ -500,7 +500,7 @@ in either slot. The coder keeps the rights of the run. An explicit `--sandbox`
 or `--permission-mode` cannot give the reviewer edit rights. On a new recipe
 launch, Duet prints a note when it ignores such a flag for the reviewer.
 
-Duet has no read-only mode for Copilot and OpenCode. The recipe still accepts
+Duet has no read-only mode for Gemini, Copilot, and OpenCode. The recipe still accepts
 them as reviewers, but prints a note that they can edit files. It prints a
 similar note when an agent has another role, such as `planner`, and can still
 edit files. The `codex-review` recipe and other launches do not set this limit.
@@ -509,7 +509,7 @@ To set it in a [config file](../duet.example.yaml), add `read_only: true` to
 an agent. The value must be a boolean. Duet stops before the run in these cases:
 
 - The agent has the role `coder`.
-- The backend is Copilot or OpenCode.
+- The backend is Gemini, Copilot, or OpenCode.
 - The agent's `extra_args` contain a flag that replaces the limit, such as
   `--permission-mode`, `--sandbox`, `--yolo`, or `-c` with `sandbox_mode` or
   `default_permissions`.
@@ -1024,7 +1024,7 @@ The last column applies to an agent with `read_only: true`, such as the
 |---|---|---|
 | Codex | Uses `--sandbox`, as described above. | `read-only` sandbox on every turn. |
 | Claude | Receives `--permission-mode` directly. | `plan` in a plan run, otherwise `default`. Denies `Edit`, `Write`, and `NotebookEdit`. |
-| Gemini | Maps `default`, `acceptEdits`, `plan`, and `bypassPermissions` to `default`, `auto_edit`, `plan`, and `yolo`. Uses `--include-directories` for extra roots. | `plan`. |
+| Gemini | Maps `default`, `acceptEdits`, `plan`, and `bypassPermissions` to `default`, `auto_edit`, `plan`, and `yolo`. Uses `--include-directories` for extra roots. | Config error. |
 | Antigravity | [Plan mode](#antigravity-peers) omits edits and shell tools. Other modes use native settings. Supports `--add-dir` but rejects `extra_args`. | Plan mode. |
 | Copilot | Uses `--allow-all-tools` and `--add-dir`. Set `extra_args` for `--deny-tool`, URL, and path limits. | Config error. |
 | OpenCode | Uses `--auto`, with `--dir` on v1 or the process directory and `--standalone` on v2. No `--add-dir` equivalent. Use `extra_args` for narrower rules. | Config error. |
