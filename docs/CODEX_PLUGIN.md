@@ -69,17 +69,18 @@ If `duet --help` lacks `codex-review`, stop and [update the CLI](INSTALLATION.md
 
 ### Model selection
 
-Run `codex debug models` to check model IDs and reasoning levels.
-A listing alone cannot confirm account access. For example, if both
-models are available, use this request.
+Name a family to select its latest compatible version at launch.
+If `duet --help` lacks Codex families, [update the CLI](INSTALLATION.md#upgrade).
+For example, ask Astra to review and Sol to apply fixes.
 
 ```text
-$duet Use --recipe codex-review with --lead-model gpt-6.2-astra
-and --partner-model gpt-6.2-sol.
+$duet Use --recipe codex-review with --lead-model astra
+and --partner-model sol.
 ```
 
-The skill keeps your exact IDs even if the catalog omits them.
-It reports errors without switching models. See
+Run `codex debug models` to check model IDs and reasoning levels.
+The catalog cannot confirm account access. Duet keeps exact IDs even
+when the catalog omits them. See [model selection](USAGE.md#same-backend-peering),
 [per-agent settings](../plugins/duet/skills/duet/SKILL.md#config-file-runs-per-agent-model-and-effort)
 and [OpenCode model limits](OPENCODE_PLUGIN.md#opencode-peer-models).
 For extra config keys, give Codex a [local reference](INSTALLATION.md#custom-launches).

@@ -274,6 +274,7 @@ expect "codex-review starts reviewer and preserves model slots" 0 bash -c '
   fi
   exit 0
 ' _ "$DUET_ABS" "$TMPD"
+expect_stdout "codex model families preview live resolution" 0 "Codex family: astra" "$DUET" --dry-run --task "x" --cwd "$TMPD" --lead codex:reviewer --lead-model astra --partner-model sol
 expect "same-backend claude dry-run slots"   0 bash -c '
   out=$("$1" --task "x" --turns 2 --dry-run --cwd "$2" \
          --lead claude:planner --partner claude:reviewer)

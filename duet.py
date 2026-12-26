@@ -88,6 +88,8 @@ DEFAULT_SENTINEL = "<<<LGTM>>>"
 DEFAULT_SANDBOX = "workspace-write"
 DEFAULT_PERMISSION_MODE = "acceptEdits"
 DEFAULT_CLAUDE_MODEL = "sonnet"
+CODEX_MODEL_FAMILIES = ("astra", "sol", "terra", "luna")
+_CODEX_MODEL_ID = re.compile(r"gpt-([0-9]+(?:\.[0-9]+)*)-([a-z]+)")
 NO_SUBAGENTS_INSTRUCTION = (
     "Work directly in this Duet session. Do not spawn or delegate to subagents, "
     "agent teams, background agents, or another AI CLI, including through shell "
@@ -427,6 +429,10 @@ def effective_reasoning(agent: Agent, cfg_reasoning: Optional[str]) -> Optional[
     return agent.reasoning_effort or cfg_reasoning
 
 
+def _codex_fast_for(agent: Agent, cfg: DuetConfig) -> bool:
+    return cfg.codex_fast and agent.backend == "codex" and agent.role == "coder"
+
+
 def resolve_default_per_turn_timeout(
     levels: Iterable[Optional[str]],
 ) -> tuple[int, Optional[str]]:
@@ -489,6 +495,8 @@ class Agent:
     read_only: bool = False  # narrows this agent's rights below the run's settings
 
     def __post_init__(self) -> None:
+        if self.extra_args is None:
+            self.extra_args = []
         # Pin Claude to its stable Sonnet alias instead of inheriting a
         # machine-specific Claude CLI default. Explicit CLI/YAML/state models
         # remain unchanged, and other backends keep their native defaults.
@@ -675,6 +683,9 @@ def validate_config(cfg: DuetConfig,
                 f"expected {choices}",
                 parser,
             )
+        if not isinstance(agent.extra_args, list) or not all(
+                isinstance(arg, str) for arg in agent.extra_args):
+            _config_error(f"extra_args for agent {agent.name!r} must be a list of strings", parser)
         _validate_read_only(agent, parser)
         _validate_native_backend_config(agent, cfg, parser)
         # OpenCode v2 joins duet's reasoning variant as model#variant; a
@@ -705,6 +716,14 @@ _READ_ONLY_CONFLICT_FLAGS = {
 _READ_ONLY_CONFLICT_CODEX_KEYS = {"sandbox_mode", "default_permissions"}
 
 
+def _codex_config_override(extra: list[str], index: int) -> tuple[str, str, str]:
+    match = re.match(r"(--config|-c)=?(.*)", extra[index], re.DOTALL)
+    if not match:
+        return "", "", ""
+    override = match[2] or "".join(extra[index + 1:index + 2])
+    return match[1], override.partition("=")[0].strip(), override
+
+
 def _read_only_conflict(agent: Agent) -> Optional[str]:
     """Return the first extra_args flag that would replace the read-only limit."""
     extra = [str(arg) for arg in agent.extra_args]
@@ -716,12 +735,9 @@ def _read_only_conflict(agent: Agent) -> Optional[str]:
             continue
         if arg.startswith("-s"):
             return "-s"
-        config = re.match(r"(--config|-c)=?(.*)", arg, re.DOTALL)
-        if config:
-            override = config.group(2) or "".join(extra[index + 1:index + 2])
-            key = override.partition("=")[0].strip()
-            if key in _READ_ONLY_CONFLICT_CODEX_KEYS:
-                return f"{config.group(1)} {key}"
+        option, key, _ = _codex_config_override(extra, index)
+        if key in _READ_ONLY_CONFLICT_CODEX_KEYS:
+            return f"{option} {key}"
     return None
 
 
@@ -2533,7 +2549,7 @@ def _metrics_reasoning_profile(agent: Agent, cfg: DuetConfig,
         Optional[str], Optional[str], Optional[str], Optional[str], bool]:
     """Return requested/effective/backend reasoning and its transport."""
     requested = effective_reasoning(agent, cfg.reasoning)
-    fast = bool(cfg.codex_fast and agent.backend == "codex" and agent.role == "coder")
+    fast = _codex_fast_for(agent, cfg)
     effective = "low" if fast else requested
     if effective is None:
         return requested, None, None, "native_default", fast
@@ -3573,7 +3589,7 @@ def _call_codex_backend(agent: Agent, system_prompt: str, message: str,
     # downgrade a planner/reviewer when a user pairs `--reasoning max` with
     # `--codex-fast`. Config validation in main() warns when no codex:coder
     # agent exists at all.
-    fast = cfg.codex_fast and agent.role == "coder"
+    fast = _codex_fast_for(agent, cfg)
     return call_codex(
         agent, system_prompt, message, cfg.cwd,
         "read-only" if agent.read_only else cfg.sandbox,
@@ -6116,9 +6132,169 @@ def _print_run_banner(cfg: DuetConfig, context: _RunContext) -> None:
               f"{cfg.agents[0].session_id}")
 
 
-def _zcode_preflight_failure(cfg: DuetConfig, context: _RunContext, *,
-                             worktree_ready: bool) -> Optional[dict]:
-    message = _zcode_preflight(cfg, worktree_ready=worktree_ready)
+def _codex_family(agent: Agent) -> Optional[str]:
+    if agent.backend == "codex" and isinstance(agent.model, str):
+        family = agent.model.lower()
+        if family in CODEX_MODEL_FAMILIES:
+            return family
+    return None
+
+
+def _codex_catalog_options(agent: Agent) -> tuple[str, ...]:
+    options = []
+    extra = agent.extra_args
+    for index, arg in enumerate(extra):
+        _, key, override = _codex_config_override(extra, index)
+        if key == "model_catalog_json":
+            options.extend(("-c", override))
+        if key == "model_reasoning_effort":
+            raise RunSetupError("For a Codex family, set reasoning_effort on the agent "
+                                "instead of model_reasoning_effort in extra_args.")
+        # The catalog command cannot reproduce exec-only profiles or remote settings.
+        if (key in {"model", "model_provider", "profile"}
+                or arg.startswith(("-p", "-m", "-C"))
+                or arg.partition("=")[0] in {
+                    "--model", "--profile", "--cd", "--worktree", "--remote",
+                    "--cloud", "--oss", "--local-provider", "--ignore-user-config",
+                }):
+            raise RunSetupError("Codex family discovery cannot match the model, provider, "
+                                "profile or directory override in extra_args. "
+                                "Remove the override or specify an exact model ID.")
+    return tuple(options)
+
+
+def _codex_model_catalog(cwd: pathlib.Path, options: tuple[str, ...] = ()) -> list:
+    try:
+        rc, output, _ = _run(["codex", "debug", "models", *options], cwd=cwd,
+                             stdin=None, timeout=15, mirror_stderr=False)
+    except OSError:
+        raise RunSetupError("cannot run 'codex debug models' for family selection") from None
+    if rc:
+        raise RunSetupError(f"'codex debug models' failed (exit {rc}). "
+                            "Check Codex or supply an exact model ID.")
+    try:
+        catalog = json.loads(output)
+    except (ValueError, RecursionError):
+        catalog = None
+    if not isinstance(catalog, dict) or not isinstance(catalog.get("models"), list):
+        raise RunSetupError("invalid catalog from 'codex debug models'")
+    return catalog["models"]
+
+
+def _latest_codex_model(models: list, family: str, effort: Optional[str]) -> str:
+    candidates = []
+    for model in models:
+        if not isinstance(model, dict) or model.get("visibility") != "list":
+            continue
+        slug = model.get("slug")
+        if not isinstance(slug, str) or len(slug) > 128:
+            continue
+        match = _CODEX_MODEL_ID.fullmatch(slug)
+        if not match or match[2] != family:
+            continue
+        levels = model.get("supported_reasoning_levels")
+        if effort and not (isinstance(levels, list) and any(
+                isinstance(level, dict) and level.get("effort") == effort for level in levels)):
+            continue
+        version = tuple(map(int, match[1].split(".")))
+        candidates.append((version, slug))
+    if not candidates:
+        requirement = f" with {effort} effort" if effort else ""
+        raise RunSetupError(f"'codex debug models' lists no {family} model{requirement}. "
+                            "Check the catalog or supply an exact model ID.")
+    return max(candidates)[1]
+
+
+def _codex_family_requests(cfg: DuetConfig) -> list[tuple[Agent, str, tuple[str, ...]]]:
+    requests = []
+    for agent in cfg.agents:
+        family = _codex_family(agent)
+        if family:
+            requests.append((agent, family, _codex_catalog_options(agent)))
+    return requests
+
+
+def _resolve_codex_families(
+    cfg: DuetConfig,
+    requests: list[tuple[Agent, str, tuple[str, ...]]],
+    stop: StopFlag,
+) -> None:
+    if cfg.dry_run:
+        return
+    catalogs: dict[tuple[pathlib.Path, tuple[str, ...]], list] = {}
+    selections = []
+    for agent, family, options in requests:
+        if stop.requested:
+            return
+        key = (agent.cwd_override or cfg.cwd, options)
+        if key not in catalogs:
+            catalogs[key] = _codex_model_catalog(*key)
+        if stop.requested:
+            return
+        effort = "low" if _codex_fast_for(agent, cfg) else effective_reasoning(agent, cfg.reasoning)
+        selections.append((agent, _latest_codex_model(catalogs[key], family, effort)))
+
+    if stop.requested:
+        return
+    # A failed or interrupted setup must not save a partially resolved pair.
+    for agent, slug in selections:
+        agent.model = slug
+
+
+def _print_peer_models(cfg: DuetConfig) -> None:
+    for slot, agent in zip(("lead", "partner"), cfg.agents):
+        model = agent.model
+        if not isinstance(model, str) or len(model) > 128:
+            continue
+        if agent.backend == "claude" and model in ("opus", "sonnet", "haiku"):
+            print(f"[duet] {slot} Claude alias: {model}", flush=True)
+        if agent.backend == "codex":
+            if cfg.dry_run and model.lower() in CODEX_MODEL_FAMILIES:
+                print(f"[duet] {slot} Codex family: {model} (resolved on live launch)")
+            match = _CODEX_MODEL_ID.fullmatch(model)
+            if match and match[2] in CODEX_MODEL_FAMILIES:
+                print(f"[duet] {slot} Codex model: {model}", flush=True)
+
+
+def _check_launch_peers(cfg: DuetConfig, context: _RunContext, *,
+                        before_kickoff: bool, setup_worktree: bool) -> Optional[str]:
+    if context.stop.requested:
+        return None
+    requests = _codex_family_requests(cfg) if before_kickoff else []
+    if before_kickoff:
+        message = _zcode_preflight(cfg, worktree_ready=False)
+        if message or context.stop.requested:
+            return message
+    if setup_worktree:
+        context.wt_path, context.wt_branch = _setup_run_worktree(
+            cfg, context.run_id, context.run_dir)
+    if context.stop.requested:
+        return None
+    if not before_kickoff:
+        return _zcode_preflight(cfg, worktree_ready=True)
+    _resolve_codex_families(cfg, requests, context.stop)
+    if not context.stop.requested:
+        _print_peer_models(cfg)
+    return None
+
+
+def _run_preflight(cfg: DuetConfig, context: _RunContext, *,
+                   before_kickoff: bool, setup_worktree: bool) -> Optional[dict]:
+    try:
+        message = _check_launch_peers(
+            cfg, context, before_kickoff=before_kickoff, setup_worktree=setup_worktree)
+    except RunSetupError as exc:
+        message = str(exc)
+    if context.stop.requested:
+        if context.stop.reason == "SIGTERM":
+            context.log("duet", "stop", "[duet] immediate stop requested", kind="stop")
+        state = _requested_stop_state(
+            cfg, history=context.history, transcript_path=context.transcript_path,
+            recap_path=context.recap_path, state_path=context.state_path,
+            wt_path=context.wt_path, wt_branch=context.wt_branch,
+        )
+        _print_worktree_notice(cfg, context.wt_path, context.wt_branch)
+        return state
     if message is None:
         return None
     state = _launch_failure_state(
@@ -6191,16 +6367,20 @@ def _prepare_run(cfg: DuetConfig) -> tuple[_RunContext, Optional[dict]]:
         return context, state
 
     _print_run_banner(cfg, context)
-    failure = _zcode_preflight_failure(cfg, context, worktree_ready=False)
+    # A worktree can have its own Codex catalog. Resolve it before any kickoff.
+    early_worktree = (not cfg.dry_run and bool(cfg.worktree or cfg.worktree_path)
+                      and _codex_family(cfg.agents[_worktree_agent_index(cfg)]) is not None)
+    failure = _run_preflight(cfg, context, before_kickoff=True, setup_worktree=early_worktree)
     if failure is not None:
         return context, failure
     _probe_run_metrics(cfg)
     failure = _run_kickoff_command(
         cfg, run_dir=run_dir, transcript_path=transcript_path,
         recap_path=recap_path, state_path=state_path, history=history,
-        wt_path=None, wt_branch=None, stop=stop, log=log,
+        wt_path=context.wt_path, wt_branch=context.wt_branch, stop=stop, log=log,
     )
     if failure is not None:
+        _print_worktree_notice(cfg, context.wt_path, context.wt_branch)
         return context, failure
     if cfg.dry_run and cfg.recap:
         state = _dry_run_recap_state(
@@ -6208,29 +6388,7 @@ def _prepare_run(cfg: DuetConfig) -> tuple[_RunContext, Optional[dict]]:
         )
         return context, state
 
-    try:
-        context.wt_path, context.wt_branch = _setup_run_worktree(
-            cfg, run_id, run_dir
-        )
-    except RunSetupError as exc:
-        if stop.requested and stop.reason == "SIGTERM":
-            log("duet", "stop", "[duet] immediate stop requested", kind="stop")
-            state = _requested_stop_state(
-                cfg,
-                history=history,
-                transcript_path=transcript_path,
-                recap_path=recap_path,
-                state_path=state_path,
-            )
-            return context, state
-        state = _launch_failure_state(
-            cfg, reason=FINISHED_SETUP_ERROR, message=str(exc), history=history,
-            transcript_path=transcript_path, recap_path=recap_path,
-            state_path=state_path,
-        )
-        return context, state
-
-    failure = _zcode_preflight_failure(cfg, context, worktree_ready=True)
+    failure = _run_preflight(cfg, context, before_kickoff=False, setup_worktree=not early_worktree)
     if failure is not None:
         return context, failure
     setup_state = _build_run_state(
@@ -9593,10 +9751,10 @@ def _build_arg_parser() -> argparse.ArgumentParser:
                     help="partner agent spec, e.g. codex:coder, claude:reviewer, gemini:coder, agy:coder, copilot:coder, opencode:coder, zcode:reviewer (default codex:coder)")
     ap.add_argument("--lead", default=None,
                     help="lead agent spec, e.g. claude:planner, gemini:reviewer, agy:reviewer, copilot:planner, opencode:planner, zcode:reviewer (default; ignored if --resume-claude given)")
-    ap.add_argument("--lead-model", metavar="MODEL", default=None,
-                    help="lead backend model via --model; Claude defaults to 'sonnet'")
-    ap.add_argument("--partner-model", metavar="MODEL", default=None,
-                    help="partner backend model via --model; Claude defaults to 'sonnet'")
+    model_help = ("model ID or alias. Claude defaults to 'sonnet'. Codex families "
+                  f"({', '.join(CODEX_MODEL_FAMILIES)}) select the latest compatible model at launch.")
+    ap.add_argument("--lead-model", metavar="MODEL", default=None, help="lead " + model_help)
+    ap.add_argument("--partner-model", metavar="MODEL", default=None, help="partner " + model_help)
     ap.add_argument("--cwd", default=None, help="working dir for both agents")
     ap.add_argument("--turns", type=int, default=None,
                     help=f"max turns (default {DEFAULT_TURNS})")

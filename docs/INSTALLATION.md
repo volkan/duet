@@ -20,6 +20,10 @@ for your pair. Each command must be on `PATH` in the shell that starts Duet.
 | Antigravity | [Install and sign in](https://antigravity.google/docs/install?tab=cli), then check [`agy`](USAGE.md#antigravity-peers) |
 | ZCode | [Set up a native read-only peer](ZCODE.md#native-review-peer) |
 
+To [select a Codex family](USAGE.md#same-backend-peering), check that
+`duet --help` lists Codex families and `codex debug models` works.
+If the family names are missing, [upgrade Duet](#upgrade).
+
 ## Install the CLI
 
 Choose one method to avoid duplicate `duet` commands. The PyPI package

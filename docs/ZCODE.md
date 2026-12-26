@@ -41,7 +41,7 @@ Z.ai Individual. OpenCode's `opencode/glm-5.3` uses a different account.
 ```bash
 duet --lead zcode:reviewer \
   --lead-model account:zai-individual-coding-plan/GLM-5.3 \
-  --partner codex:reviewer --partner-model gpt-6.1-sol \
+  --partner codex:reviewer --partner-model sol \
   --reasoning max --turns 6 --no-worktree \
   --task 'Review the plan against current source. Do not edit files.'
 ```
@@ -51,7 +51,7 @@ For a review and fix loop with a ZCode reviewer and Sol coder, reuse the existin
 ```bash
 duet --recipe codex-review --lead zcode:reviewer \
   --lead-model account:zai-individual-coding-plan/GLM-5.3 \
-  --partner-model gpt-6.1-sol --reasoning max
+  --partner-model sol --reasoning max
 ```
 
 The explicit lead overrides the recipe's Codex reviewer. The coder uses a strict Git worktree.
@@ -68,7 +68,7 @@ For different reasoning per peer, use a JSON config:
     {"name": "glm", "backend": "zcode", "role": "reviewer",
      "model": "account:zai-individual-coding-plan/GLM-5.3", "reasoning_effort": "max"},
     {"name": "gpt", "backend": "codex", "role": "reviewer",
-     "model": "gpt-6.1-sol", "reasoning_effort": "high"}
+     "model": "sol", "reasoning_effort": "high"}
   ]
 }
 ```
@@ -235,7 +235,7 @@ to change either setting. Check native events for the actual settings.
 Run `make ci` and the affected real loop from the source checkout:
 
 ```bash
-make loop-test LOOP_TEST_ARGS='--scenario S2 --lead-backend zcode --lead-model account:zai-individual-coding-plan/GLM-5.3 --partner-backend codex --partner-model gpt-6.1-sol --reasoning max'
+make loop-test LOOP_TEST_ARGS='--scenario S2 --lead-backend zcode --lead-model account:zai-individual-coding-plan/GLM-5.3 --partner-backend codex --partner-model sol --reasoning max'
 ```
 
 Inspect the native events as well as the Duet transcript. Require automatic

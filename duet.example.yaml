@@ -111,7 +111,9 @@ agents:
   - name: codex-partner
     backend: codex
     role: coder
-    # model: gpt-5.6-sol
+    # For Codex, choose astra, sol, terra, luna, or an exact ID.
+    # Duet selects the latest compatible family member at live launch.
+    # model: sol
     # Codex 0.128+ with --sandbox workspace-write defaults to approval=never.
     # If your version still prompts, prepend "--full-auto" (older builds) or
     # "--yolo" (community alias) to extra_args.
@@ -137,12 +139,12 @@ agents:
 #   - name: codex-lead
 #     backend: codex
 #     role: reviewer
-#     model: gpt-6-astra
+#     model: astra
 #     reasoning_effort: max
 #   - name: codex-partner
 #     backend: codex
 #     role: coder
-#     model: gpt-5.6-sol
+#     model: sol
 #     reasoning_effort: high
 #
 # Claude coder + Claude reviewer. The coder can edit the current cwd. Reviewer
@@ -152,7 +154,7 @@ agents:
 #   - name: claude-lead
 #     backend: claude
 #     role: coder
-#     model: claude-opus-5-5
+#     model: opus
 #     reasoning_effort: high
 #   - name: claude-partner
 #     backend: claude
@@ -186,7 +188,7 @@ agents:
 #   - name: copilot-partner
 #     backend: copilot
 #     role: coder
-#     # model: gpt-5.2
+#     # For model, use an ID from Copilot.
 #     # session_id: copilot-session-id-from-state-json
 #     # extra_args: ["--allow-url=github.com"]
 #
@@ -212,7 +214,7 @@ agents:
 #   - name: opencode-partner
 #     backend: opencode
 #     role: coder
-#     # model: anthropic/claude-sonnet-4-6
+#     # For model, use a provider/model ID from `opencode models`.
 #     # session_id: opencode-session-id-from-state-json
 #     # extra_args: ["--agent", "build"]
 

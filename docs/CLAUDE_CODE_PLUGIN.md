@@ -37,6 +37,10 @@ For a review **with fixes**, run `/duet:duet` alone. Claude starts with
 [read-only](USAGE.md#read-only-reviewer). Codex works in a separate
 Git worktree. The default limit is six turns.
 
+Duet uses `sonnet` by default. To use Opus for both the kickoff and review,
+add `--lead-model opus`. For the Codex coder, you can name a family with
+`--partner-model sol`. See [model selection](USAGE.md#same-backend-peering).
+
 To start with a command, quote it and put the Duet options after it.
 
 ```text
