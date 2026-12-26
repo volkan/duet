@@ -495,6 +495,8 @@ class Agent:
     read_only: bool = False  # narrows this agent's rights below the run's settings
 
     def __post_init__(self) -> None:
+        if self.extra_args is None:
+            self.extra_args = []
         # Pin Claude to its stable Sonnet alias instead of inheriting a
         # machine-specific Claude CLI default. Explicit CLI/YAML/state models
         # remain unchanged, and other backends keep their native defaults.
@@ -681,6 +683,9 @@ def validate_config(cfg: DuetConfig,
                 f"expected {choices}",
                 parser,
             )
+        if not isinstance(agent.extra_args, list) or not all(
+                isinstance(arg, str) for arg in agent.extra_args):
+            _config_error(f"extra_args for agent {agent.name!r} must be a list of strings", parser)
         _validate_read_only(agent, parser)
         _validate_native_backend_config(agent, cfg, parser)
         # OpenCode v2 joins duet's reasoning variant as model#variant; a
@@ -6137,7 +6142,7 @@ def _codex_family(agent: Agent) -> Optional[str]:
 
 def _codex_catalog_options(agent: Agent) -> tuple[str, ...]:
     options = []
-    extra = [str(arg) for arg in agent.extra_args]
+    extra = agent.extra_args
     for index, arg in enumerate(extra):
         _, key, override = _codex_config_override(extra, index)
         if key == "model_catalog_json":
@@ -6200,22 +6205,38 @@ def _latest_codex_model(models: list, family: str, effort: Optional[str]) -> str
     return max(candidates)[1]
 
 
-def _resolve_codex_families(cfg: DuetConfig) -> None:
-    catalogs: dict[tuple[pathlib.Path, tuple[str, ...]], list] = {}
-    selections = []
+def _codex_family_requests(cfg: DuetConfig) -> list[tuple[Agent, str, tuple[str, ...]]]:
+    requests = []
     for agent in cfg.agents:
         family = _codex_family(agent)
-        if not family:
-            continue
-        key = (agent.cwd_override or cfg.cwd, _codex_catalog_options(agent))
-        if cfg.dry_run:
-            continue
+        if family:
+            requests.append((agent, family, _codex_catalog_options(agent)))
+    return requests
+
+
+def _resolve_codex_families(
+    cfg: DuetConfig,
+    requests: list[tuple[Agent, str, tuple[str, ...]]],
+    stop: StopFlag,
+) -> None:
+    if cfg.dry_run:
+        return
+    catalogs: dict[tuple[pathlib.Path, tuple[str, ...]], list] = {}
+    selections = []
+    for agent, family, options in requests:
+        if stop.requested:
+            return
+        key = (agent.cwd_override or cfg.cwd, options)
         if key not in catalogs:
             catalogs[key] = _codex_model_catalog(*key)
+        if stop.requested:
+            return
         effort = "low" if _codex_fast_for(agent, cfg) else effective_reasoning(agent, cfg.reasoning)
         selections.append((agent, _latest_codex_model(catalogs[key], family, effort)))
 
-    # A failed setup must not save a partially resolved pair.
+    if stop.requested:
+        return
+    # A failed or interrupted setup must not save a partially resolved pair.
     for agent, slug in selections:
         agent.model = slug
 
@@ -6235,26 +6256,45 @@ def _print_peer_models(cfg: DuetConfig) -> None:
                 print(f"[duet] {slot} Codex model: {model}", flush=True)
 
 
+def _check_launch_peers(cfg: DuetConfig, context: _RunContext, *,
+                        before_kickoff: bool, setup_worktree: bool) -> Optional[str]:
+    if context.stop.requested:
+        return None
+    requests = _codex_family_requests(cfg) if before_kickoff else []
+    if before_kickoff:
+        message = _zcode_preflight(cfg, worktree_ready=False)
+        if message or context.stop.requested:
+            return message
+    if setup_worktree:
+        context.wt_path, context.wt_branch = _setup_run_worktree(
+            cfg, context.run_id, context.run_dir)
+    if context.stop.requested:
+        return None
+    if not before_kickoff:
+        return _zcode_preflight(cfg, worktree_ready=True)
+    _resolve_codex_families(cfg, requests, context.stop)
+    if not context.stop.requested:
+        _print_peer_models(cfg)
+    return None
+
+
 def _run_preflight(cfg: DuetConfig, context: _RunContext, *,
                    before_kickoff: bool, setup_worktree: bool) -> Optional[dict]:
     try:
-        if setup_worktree:
-            context.wt_path, context.wt_branch = _setup_run_worktree(
-                cfg, context.run_id, context.run_dir)
-        if before_kickoff and not context.stop.requested:
-            _resolve_codex_families(cfg)
-            _print_peer_models(cfg)
-        message = _zcode_preflight(cfg, worktree_ready=not before_kickoff)
+        message = _check_launch_peers(
+            cfg, context, before_kickoff=before_kickoff, setup_worktree=setup_worktree)
     except RunSetupError as exc:
         message = str(exc)
     if context.stop.requested:
         if context.stop.reason == "SIGTERM":
             context.log("duet", "stop", "[duet] immediate stop requested", kind="stop")
-        return _requested_stop_state(
+        state = _requested_stop_state(
             cfg, history=context.history, transcript_path=context.transcript_path,
             recap_path=context.recap_path, state_path=context.state_path,
             wt_path=context.wt_path, wt_branch=context.wt_branch,
         )
+        _print_worktree_notice(cfg, context.wt_path, context.wt_branch)
+        return state
     if message is None:
         return None
     state = _launch_failure_state(

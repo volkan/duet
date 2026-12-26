@@ -444,6 +444,8 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
 - **Resolve Codex families in each peer's directory.** `_resolve_codex_families`
   shares a catalog only when the directory and catalog options match.
   A Codex peer that uses a family needs its worktree before kickoff.
+  Check family overrides and initial ZCode setup before creating that worktree.
+  Stop catalog discovery on request and retain any worktree already created.
   Store the compatible ID in `Agent.model`. Keep discovery out of dry runs, turns, and
   continuations with saved IDs. Pass exact IDs through unchanged.
 - **Sandbox blocks network by default.** `--sandbox workspace-write` blocks outbound network — `gh`, `curl`, `npm install`, anything DNS — until you opt in. The fix lives in YAML as `extra_args: ["-c", "sandbox_workspace_write.network_access=true"]`. Symptoms: every `gh` call fails with "error connecting to api.github.com". `duet.example.yaml`'s commented `codex-partner` `extra_args` is the canonical opt-in to copy from.

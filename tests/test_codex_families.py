@@ -4,6 +4,8 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,7 @@ FAKE_PEER = """\
 import json
 import os
 from pathlib import Path
+import signal
 import sys
 
 peer = Path(sys.argv[0])
@@ -26,7 +29,9 @@ root = peer.parent.parent
 args = sys.argv[1:]
 with (root / "calls.jsonl").open("a", encoding="utf-8") as log:
     log.write(json.dumps([peer.name, *args]) + "\\n")
-if peer.name == "claude":
+if args == ["--version"]:
+    print(f"{peer.name} 1.2.3")
+elif peer.name == "claude":
     print(json.dumps({"result": "Fixture review.", "session_id": "review-id"}))
 elif args[:2] == ["debug", "models"] or args[-2:] == ["debug", "models"]:
     catalog = Path.cwd() / "catalog.json"
@@ -35,6 +40,8 @@ elif args[:2] == ["debug", "models"] or args[-2:] == ["debug", "models"]:
         if key != "model_catalog_json":
             sys.exit(2)
         catalog = Path.cwd() / json.loads(value)
+    if os.environ.get("STOP_DURING_CATALOG"):
+        os.kill(os.getppid(), signal.SIGUSR1)
     print(catalog.read_text(encoding="utf-8"))
     print(os.environ["CATALOG_DIAGNOSTIC"], file=sys.stderr)
     sys.exit(int(os.environ.get("CATALOG_RC", "0")))
@@ -85,7 +92,7 @@ class TestCodexFamilies(unittest.TestCase):
     def _set_catalog(self, *models: object, path: Path | None = None) -> None:
         (path or self.catalog).write_text(json.dumps({"models": models}), encoding="utf-8")
 
-    def _config_with_partner_extra_args(self, *extra_args: str) -> Path:
+    def _config_with_extra_args(self, extra_args: object) -> Path:
         config = self.root / "duet.json"
         config.write_text(json.dumps({
             "cwd": str(self.root),
@@ -97,6 +104,22 @@ class TestCodexFamilies(unittest.TestCase):
             ],
         }), encoding="utf-8")
         return config
+
+    def _init_repo(self) -> None:
+        git = shutil.which("git")
+        self.assertIsNotNone(git)
+        (self.bin / "git").symlink_to(git)
+        for args in (("init", "--quiet"), ("add", "catalog.json"),
+                     ("-c", "user.name=Duet Test", "-c", "user.email=duet@example.invalid",
+                      "commit", "--quiet", "-m", "Add catalog fixture")):
+            subprocess.run([git, *args], cwd=self.root, env=self.env, check=True,
+                           capture_output=True, timeout=10)
+
+    def _worktree_branches(self) -> list[str]:
+        return subprocess.check_output(
+            ["git", "branch", "--list", "duet/*", "--format=%(refname:short)"],
+            cwd=self.root, env=self.env, text=True, timeout=10,
+        ).splitlines()
 
     def _run_duet(self, name: str, *args: str) -> subprocess.CompletedProcess:
         self.log.write_text("", encoding="utf-8")
@@ -209,20 +232,27 @@ class TestCodexFamilies(unittest.TestCase):
                            if arg.startswith("model_reasoning_effort=")]
                 self.assertEqual(efforts, ["model_reasoning_effort=high"] * 2 if reasoning else [])
 
-    def test_existing_worktree_peers_use_catalogs_for_their_own_cwds(self) -> None:
-        worktree = self.root / "worktree"
-        worktree.mkdir()
+    def test_fresh_worktree_uses_its_catalog_and_publishes_resolved_metrics(self) -> None:
+        self._set_catalog(catalog_model("gpt-8-astra"))
+        self._init_repo()
         self._set_catalog(catalog_model("gpt-7-astra"))
-        self._set_catalog(catalog_model("gpt-8-astra"), path=worktree / "catalog.json")
+        self.env["DUET_METRICS"] = "1"
 
         result = self._run_duet(
-            "worktree", "--worktree-path", str(worktree), "--task", "Review the fixture.",
+            "worktree", "--worktree", "--require-worktree", "--task", "Review the fixture.",
             "--turns", "2", "--lead", "codex:reviewer", "--lead-model", "astra",
             "--partner-model", "astra",
         )
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(self._models_in_state("worktree"), ["gpt-7-astra", "gpt-8-astra"])
+        state = self._state("worktree")
+        self.assertTrue(Path(state["worktree"], "catalog.json").is_file())
+        self.assertEqual(self._worktree_branches(), [state["worktree_branch"]])
+        self.assertEqual(
+            [profile["model_requested"] for profile in state["metrics"]["agents"]],
+            ["gpt-7-astra", "gpt-8-astra"],
+        )
         calls = self._calls()
         self.assertEqual(calls.count(["codex", "debug", "models"]), 2)
         turns = [call for call in calls if call[:2] == ["codex", "exec"]]
@@ -233,41 +263,127 @@ class TestCodexFamilies(unittest.TestCase):
         override = "alternate catalog.json"
         self._set_catalog(catalog_model("gpt-7-astra"))
         self._set_catalog(catalog_model("gpt-8-astra"), path=self.root / override)
-        config = self._config_with_partner_extra_args("-c", f"model_catalog_json={json.dumps(override)}")
+        value = f"model_catalog_json={json.dumps(override)}"
+        for index, flags in enumerate((("-c", value), (f"-c{value}",),
+                                       ("--config", value), (f"--config={value}",))):
+            with self.subTest(flags=flags):
+                name = f"override-{index}"
+                config = self._config_with_extra_args(flags)
+                result = self._run_duet(name, "--config", str(config), "--task", "Review the fixture.")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self._models_in_state(name), ["gpt-7-astra", "gpt-8-astra"])
+                self.assertEqual(self._calls()[:2], [
+                    ["codex", "debug", "models"], ["codex", "debug", "models", "-c", value],
+                ])
+                partner, lead = self._calls()[2:]
+                self.assertEqual(option(partner, "--model"), "gpt-8-astra")
+                self.assertEqual(option(lead, "--model"), "gpt-7-astra")
+                start = partner.index(flags[-1]) + 1 - len(flags)
+                self.assertEqual(partner[start:start + len(flags)], list(flags))
+                self.assertNotIn(flags[-1], lead)
 
-        result = self._run_duet("override", "--config", str(config), "--task", "Review the fixture.")
-
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual(self._models_in_state("override"), ["gpt-7-astra", "gpt-8-astra"])
-        turns = [call for call in self._calls() if call[:2] == ["codex", "exec"]]
-        self.assertEqual([option(call, "--model") for call in turns],
-                         ["gpt-8-astra", "gpt-7-astra"])
-
-    def test_family_with_native_effort_override_fails_before_kickoff(self) -> None:
+    def test_family_conflicts_fail_before_catalog_worktree_or_kickoff(self) -> None:
         self._set_catalog(catalog_model("gpt-7-astra", "high"))
-        config = self._config_with_partner_extra_args("-c", 'model_reasoning_effort="high"')
+        self._init_repo()
+        cases = (
+            (("-c", 'model_reasoning_effort="high"'), "reasoning_effort"),
+            (('--config=model_provider="local"',), "provider"),
+            (("--profile=custom",), "profile"),
+            (("-Cother",), "directory"),
+            (("--model", "gpt-6-astra"), "model"),
+        )
+        for index, (flags, diagnostic) in enumerate(cases):
+            with self.subTest(flags=flags):
+                config = self._config_with_extra_args(flags)
+                name = f"conflict-{index}"
+                result = self._run_duet(
+                    name, "--config", str(config), "--worktree", "--require-worktree",
+                    "--task-from-cmd", "printf 'ran' > kickoff-marker; printf 'seed'",
+                )
+                self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(diagnostic, result.stderr)
+                self.assertEqual(self._state(name)["finished_reason"], "setup_error")
+                self.assertFalse((self.root / "kickoff-marker").exists())
+                self.assertEqual(self._calls(), [])
+                self.assertEqual(self._worktree_branches(), [])
 
+    def test_zcode_preflight_failure_precedes_codex_worktree_and_catalog(self) -> None:
+        self._set_catalog(catalog_model("gpt-7-astra"))
+        self._init_repo()
+        zcode = self.bin / "zcode"
+        zcode.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+        zcode.chmod(0o755)
+        self.env["ZCODE_BUILTIN_PROVIDER_CONFIG_FILE"] = str(self.root / "missing.json")
         result = self._run_duet(
-            "effort-conflict", "--config", str(config),
+            "zcode", "--worktree", "--require-worktree", "--task", "Review the fixture.",
+            "--lead", "zcode:reviewer",
+            "--lead-model", "account:zai-individual-coding-plan/GLM-5.3",
+            "--partner-model", "astra",
+        )
+        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("ZCode launch check failed", result.stderr)
+        self.assertEqual(self._state("zcode")["finished_reason"], "setup_error")
+        self.assertEqual(self._calls(), [])
+        self.assertEqual(self._worktree_branches(), [])
+
+    @unittest.skipUnless(hasattr(signal, "SIGUSR1"), "requires a graceful stop signal")
+    def test_stop_during_first_catalog_preserves_worktree_without_resolving_models(self) -> None:
+        self._set_catalog(catalog_model("gpt-7-astra"), catalog_model("gpt-7-sol"))
+        self._init_repo()
+        self.env["STOP_DURING_CATALOG"] = "1"
+        result = self._run_duet(
+            "stop", "--worktree", "--require-worktree",
+            "--lead", "codex:reviewer", "--lead-model", "astra", "--partner-model", "sol",
             "--task-from-cmd", "printf 'ran' > kickoff-marker; printf 'seed'",
         )
-
-        output = result.stdout + result.stderr
-        self.assertNotEqual(result.returncode, 0, output)
-        self.assertRegex(output, r"\breasoning_effort\b")
-        self.assertEqual(self._state("effort-conflict")["finished_reason"], "setup_error")
+        state = self._state("stop")
+        self.assertEqual(state["finished_reason"], "force_stop")
+        self.assertIn("worktree left intact", result.stdout)
+        self.assertTrue(Path(state["worktree"]).is_dir())
+        self.assertEqual(self._worktree_branches(), [state["worktree_branch"]])
+        self.assertEqual(self._calls(), [["codex", "debug", "models"]])
+        self.assertEqual(self._models_in_state("stop"), ["astra", "sol"])
+        self.assertNotIn("Codex model:", result.stdout)
         self.assertFalse((self.root / "kickoff-marker").exists())
-        self.assertFalse(any(call[:2] == ["codex", "exec"] for call in self._calls()))
+
+    def test_catalog_failure_reports_retained_fresh_worktree(self) -> None:
+        self._set_catalog(catalog_model("gpt-7-astra"))
+        self._init_repo()
+        result = self._run_duet(
+            "missing-family", "--worktree", "--require-worktree", "--task", "Review the fixture.",
+            "--partner-model", "sol",
+        )
+        state = self._state("missing-family")
+        self.assertEqual(state["finished_reason"], "setup_error")
+        self.assertIn("worktree left intact", result.stdout)
+        self.assertTrue(Path(state["worktree"]).is_dir())
+        self.assertEqual(self._worktree_branches(), [state["worktree_branch"]])
+        self.assertEqual(self._calls(), [["codex", "debug", "models"]])
+
+    def test_null_extra_args_match_omitted_values_in_preview(self) -> None:
+        config = self._config_with_extra_args(None)
+        result = self._run_duet("null", "--config", str(config), "--dry-run", "--task", "Preview.")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self._models_in_state("null"), ["astra", "astra"])
+        self.assertNotIn("extra_args", self._state("null")["agents"][1])
+        self.assertEqual(self._calls(), [])
+
+    def test_malformed_extra_args_fail_before_run_publication(self) -> None:
+        for index, value in enumerate(("--model", {"model": "astra"}, 1, [1])):
+            with self.subTest(value=value):
+                config = self._config_with_extra_args(value)
+                name = f"malformed-{index}"
+                result = self._run_duet(name, "--config", str(config), "--dry-run", "--task", "Preview.")
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("extra_args", result.stderr)
+                self.assertNotIn("Traceback", result.stderr)
+                self.assertFalse((self.root / f"{name}.json").exists())
 
     def test_catalog_probe_does_not_mirror_or_log_stderr(self) -> None:
-        config = duet.DuetConfig(
-            cwd=self.root,
-            agents=[duet.Agent("reviewer", "codex", model="astra"), duet.Agent("coder", "codex")],
-        )
         catalog = json.dumps({"models": [catalog_model("gpt-7-astra")]})
 
         with mock.patch.object(duet, "_run", return_value=(0, catalog, CATALOG_DIAGNOSTIC)) as run:
-            duet._resolve_codex_families(config)
+            duet._codex_model_catalog(self.root)
 
         run.assert_called_once()
         self.assertFalse(run.call_args.kwargs["mirror_stderr"])
