@@ -36,6 +36,11 @@ through OpenCode's `build` agent.
 In OpenCode, use `/duet` alone for [Claude review and Codex fixes](USAGE.md#review-recipe-kickoff).
 The Claude reviewer is [read-only](USAGE.md#read-only-reviewer). An OpenCode
 reviewer can still edit files.
+
+For [Codex or Claude peers](USAGE.md#same-backend-peering), you can name a
+family such as `astra` or `opus`. An [OpenCode peer](#opencode-peer-models)
+needs a provider prefix when you specify a model.
+
 To start with a command, quote it and put the Duet options after it.
 
 ```text

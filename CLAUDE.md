@@ -221,8 +221,8 @@ an ordinary latest-commit task, with no separate kickoff process.
 recipe's default seed. `_recipe_start_speaker` starts the default Codex review
 with its lead reviewer, then hands findings to the resumed coder. Combining
 `--resume-codex` with an explicit seed, or resuming a Claude lead, preserves
-the historical partner-first handoff. Model choices remain optional and are
-passed through per slot. The Codex plugin uses two read-only reviewers for a
+the historical partner-first handoff. Model choices remain optional and stay
+with each agent. The Codex plugin uses two read-only reviewers for a
 Codex-only review without edits. For a Codex-only review and fix, it selects
 `codex-review`. A bare `$duet` retains the `review` recipe.
 
@@ -441,6 +441,11 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
 
 ## Codex-specific quirks (bite often)
 
+- **Resolve Codex families in each peer's directory.** `_resolve_codex_families`
+  shares a catalog only when the directory and catalog options match.
+  A Codex peer that uses a family needs its worktree before kickoff.
+  Store the compatible ID in `Agent.model`. Keep discovery out of dry runs, turns, and
+  continuations with saved IDs. Pass exact IDs through unchanged.
 - **Sandbox blocks network by default.** `--sandbox workspace-write` blocks outbound network — `gh`, `curl`, `npm install`, anything DNS — until you opt in. The fix lives in YAML as `extra_args: ["-c", "sandbox_workspace_write.network_access=true"]`. Symptoms: every `gh` call fails with "error connecting to api.github.com". `duet.example.yaml`'s commented `codex-partner` `extra_args` is the canonical opt-in to copy from.
 - **Resume prefers a parsed UUID; `--last` is the fallback.** Modern Codex builds emit a `session id: <uuid>` line on stderr; duet captures it (`_parse_codex_session_id`) and pins the next turn with `codex exec resume <uuid>`, which is robust to other Codex sessions sharing the cwd. When the UUID isn't visible — old Codex builds, parser regressions, or `--continue`-ing a pre-UUID-parsing run that wrote no `session_id` to `state.json` — we fall back to `codex exec resume --last`, which is keyed on cwd; in that mode, don't run parallel codex sessions in the same cwd while a duet is live. Same-cwd `codex`/`codex` peering is stricter: a missing UUID on either peer's first turn is fatal, and a non-UUID resume marker is fatal before the call. `--worktree` isolates one duet Codex peer's cwd from the other, but a parallel codex *inside* that same worktree still races. For an older Codex run with no saved ID, `build_continue_config` uses the peer’s latest successful loop or forced turn. Duet preserves a UUID from that turn when available and uses the legacy `"codex-current"` marker otherwise. The sentinel string `"codex-current"` is a deliberately UUID-shaped non-UUID — `_CODEX_UUID_RE` rejects it, which is how `call_codex` decides between UUID-resume and `--last`-resume.
 - **`extra_args` flags must be option-form only** and go before the positional prompt (see invariant 3 above). For prompts over 64 KiB, Duet uses `-` and sends the combined prompt on stdin.
@@ -526,7 +531,7 @@ See [ZCode](docs/ZCODE.md) for limits, setup, and required live checks.
 - **Non-JSON stdout lines are skipped, not fatal.** OpenCode prints a one-time DB-migration banner on a fresh machine. `_parse_opencode_jsonl` tolerates non-JSON lines (it does *not* mirror Copilot's strict "any banner is malformed" rule) — a genuine failure still surfaces via the missing-`sessionID` / error-event checks.
 - **Permissions are OpenCode-native; the subagent policy is version-shaped.** `--sandbox` and `permission_mode` do not apply. duet uses `opencode run --auto`, preserving explicit permission denials, plus a child-only `OPENCODE_CONFIG_CONTENT` overlay: top-level `subagent_depth: 0` on v1; `experimental.subagent_depth: 0` and an ordered `permissions` subagent deny on v2 (the legacy top-level key is dropped there because v2 ignores it). v1 scopes the project with `--dir <eff_cwd>`; v2 takes the project from the process cwd and needs `--standalone` — the shared background service ignores inline config, so both the run and its preflight probe use `--standalone`. The probe reads v1's resolved-config object or v2's source-document list and refuses any source that overrides depth zero or re-allows subagents. v2 `extra_args` additionally ban duet-managed flags (`--standalone`, `--server`, `--session/-s`, `--continue/-c`, `--model/-m`, `--format`, `--dir`, `--prompt`). Invalid inline config, remote `--attach`, and permission-bypass overrides fail instead of weakening the policy. Custom primary agents (e.g. `["--agent", "build"]`) remain supported. There is **no `add_dirs:` equivalent**, and `read_only` is a config error.
 - **Large prompts use stdin.** Duet omits the positional message for combined prompts over 64 KiB on both OpenCode generations.
-- **Models use the `provider/model` form** (`-m anthropic/claude-sonnet-4-6`); a bare model name will make OpenCode error. v2 reasoning needs an explicit model: duet emits `-m provider/model#<level>`, and without a model the CLI uses native reasoning. Only high/xhigh/max add prompt guidance, and Duet prints a one-line note. A `#variant` suffix in `model:` is rejected — set `reasoning_effort` or `--reasoning` instead. There is no `--resume-opencode` shortcut yet; use `--continue` from `state.json` or YAML `session_id:` for resumed OpenCode agents.
+- **Models use the `provider/model` form** (`-m provider/model`); a bare model name will make OpenCode error. v2 reasoning needs an explicit model: duet emits `-m provider/model#<level>`, and without a model the CLI uses native reasoning. Only high/xhigh/max add prompt guidance, and Duet prints a one-line note. A `#variant` suffix in `model:` is rejected — set `reasoning_effort` or `--reasoning` instead. There is no `--resume-opencode` shortcut yet; use `--continue` from `state.json` or YAML `session_id:` for resumed OpenCode agents.
 
 ## Keep docs in sync with each change
 

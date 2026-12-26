@@ -363,9 +363,34 @@ Duet forwards new model IDs without an allowlist. Check the CLI,
 provider, and account for access. A catalog entry alone cannot prove
 which model ran. See [model limits in metrics](METRICS.md#reading-comparisons-responsibly).
 
-Claude aliases such as `opus` and `sonnet` can change with settings,
-provider, or CLI version. For Opus 5.5, request `claude-opus-5-5`
-with Claude Code v2.1.280+. See [Claude model configuration](https://code.claude.com/docs/en/model-config).
+For a Codex peer, use `astra`, `sol`, `terra`, or `luna` in either model flag
+or the config file. Case does not matter. Check that `duet --help` lists
+Codex families. Omit the model to use your Codex default.
+
+At live launch, Duet runs `codex debug models` in the peer's working
+directory. Peers with the same directory and catalog share one lookup.
+If a peer uses a worktree and a family name, Duet sets up that worktree
+before kickoff. It keeps the worktree if discovery fails.
+
+Duet checks visible `gpt-<version>-<family>` IDs for the requested effort.
+It picks the highest numeric version that matches. A peer's
+`reasoning_effort` takes priority over `--reasoning`. In fast mode, the
+Codex coder uses `low`.
+
+You can set `model_catalog_json` with `-c` in `extra_args`.
+Use Duet's effort settings for family names. If you override the model,
+profile, provider, or working directory in `extra_args`, use an exact ID.
+
+Duet prints the selected IDs and saves them in `state.json` under
+`agents[].model`. Later turns and `--continue` reuse those IDs. If the
+catalog fails or no version matches, Duet stops before kickoff.
+Dry runs skip the lookup and keep the family names. Duet passes other
+Codex model names and exact IDs through unchanged.
+
+For Claude Code, use `opus`, `sonnet`, or `haiku`. Duet defaults to `sonnet`
+and keeps the same alias throughout the run. The version behind an alias
+can vary with settings, provider, or CLI version. To request a specific
+version, pass its full ID. See [Claude model configuration](https://code.claude.com/docs/en/model-config).
 
 Duet disables native subagent delegation so each peer does its own work.
 Check the [subagent policy](SUBAGENTS.md) for version requirements and limits.
@@ -429,8 +454,8 @@ Check the findings against the evidence before acting on them.
 
 Name the exact diff, commit, or files to review in `--task`. The partner
 speaks first in this explicit pairing. To select different models, pass
-`--lead-model` and `--partner-model` with IDs your Codex CLI accepts.
-See [FINDINGS.md](FINDINGS.md) for what the report records.
+`--lead-model` and `--partner-model` with Codex family names or model IDs.
+See [model selection](#same-backend-peering) and the [findings report](FINDINGS.md).
 
 ### Codex-only review
 
@@ -449,7 +474,7 @@ run `make install` or use the checkout with two available models.
 
 ```bash
 python3 duet.py --recipe codex-review --cwd /path/to/your/project \
-    --lead-model gpt-6-astra --partner-model gpt-5.6-sol \
+    --lead-model astra --partner-model sol \
     --reasoning high
 ```
 
@@ -534,7 +559,7 @@ models. Set `model` and `reasoning_effort` in
 # Codex planner + Codex coder. Partner speaks first and runs in the worktree.
 ./duet.py --task "Fix the issue" \
      --lead codex:planner --partner codex:coder \
-     --lead-model gpt-6-astra --partner-model gpt-5.6-sol \
+     --lead-model astra --partner-model sol \
      --reasoning max --worktree --turns 6
 
 # Claude coder + Claude reviewer. The coder can edit the current cwd.
@@ -583,8 +608,8 @@ worktree with `verify_cmd`.
 | `--task-from-cmd "CMD"` | allocate the run, write initial state and run-info, then run `CMD` in `--cwd`. Send stdout as labeled task data when selected as the opening brief or added to a continuation. On failure, record `kickoff_error` and exit 1 |
 | `--lead BACKEND:ROLE` | lead agent spec, default `claude:planner`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `agy`, `zcode` (read-only roles). May use the same backend as `--partner` |
 | `--partner BACKEND:ROLE` | partner agent spec, default `codex:coder`. Supported backends: `claude`, `codex`, `gemini`, `copilot`, `opencode`, `agy`, `zcode` (read-only roles). May use the same backend as `--lead` |
-| `--lead-model MODEL` | model name for the declared lead agent. Duet sends it with the selected backend syntax. Claude defaults to the `sonnet` alias when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
-| `--partner-model MODEL` | model name for the declared partner agent. Duet sends it with the selected backend syntax. Claude defaults to the `sonnet` alias when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
+| `--lead-model MODEL` | model name for the declared lead agent. Duet resolves Codex family names and sends the selected model to the backend. Duet uses the `sonnet` alias for Claude when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
+| `--partner-model MODEL` | model name for the declared partner agent. Duet resolves Codex family names and sends the selected model to the backend. Duet uses the `sonnet` alias for Claude when omitted. See [Same-backend peering](#same-backend-peering) for availability limits |
 | `--turns N` | max turns (default 2 — codex tries, claude reviews; the `force>` prompt at the end lets you push more rounds. Bump to 6+ for multi-step bugs) |
 | `--sentinel STR` | convergence sentinel (default `<<<LGTM>>>`). A reply must also include an `LGTM rationale:` / `Rationale:` outside fenced code, and both agents must approve the same candidate revision in back-to-back turns |
 | `--verify-cmd CMD` | optional shell command to check a convergence proposal. The command must exit 0 and leave the candidate revision unchanged for the approval to count. See [Stop conditions and force prompt](#stop-conditions-and-force-prompt). YAML key: `verify_cmd:` |
