@@ -329,8 +329,10 @@ acceptance or merge.
 When `tool_denials` is a number above zero, report it and mark claims that
 depend on the denied tools as unverified. The count covers successful loop and
 forced turns and the `review` recipe kickoff, excluding seed extraction.
-Debates also count denials that Claude reports on failed or late turns.
-`null` means that the backend did not report denials.
+In a debate, Duet counts denials in a completed Claude reply, even
+if it arrives late or Duet rejects the vote. A nonzero exit or
+`is_error: true` leaves the count for that turn unknown.
+`null` means Duet has no count.
 
 Never copy `state.json` wholesale into chat or automation. The status schema is
 the curated interface and excludes prompts, shell commands, credentials, and

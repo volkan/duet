@@ -929,7 +929,9 @@ check. Between forced turns, the phase is `awaiting_force`.
 
 `tool_denials` counts reported denials in successful loop turns, forced
 turns, and the `review` kickoff. It excludes seed extraction.
-Debates also count denials that Claude reports on failed or late turns.
+In a debate, Duet counts denials in a completed Claude reply, even
+if it arrives late or Duet rejects the vote. A nonzero exit or
+`is_error: true` leaves the count for that turn unknown.
 A positive count means some checks could not run. Status shows no
 tool names or inputs.
 

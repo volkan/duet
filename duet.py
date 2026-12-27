@@ -501,7 +501,7 @@ class Agent:
     # lifecycle records it alongside the turn when metrics are enabled.
     last_call_metrics: dict = dataclasses.field(default_factory=dict, repr=False)
     # Ephemeral per-call tool-denial counts (tool name -> count). None means
-    # the backend did not report denials for the last call.
+    # Duet has no count for the last call.
     last_tool_denials: Optional[dict] = dataclasses.field(
         default=None, repr=False, compare=False)
     zcode_selection: Optional[dict] = None  # native resume cannot change model/effort
@@ -6461,7 +6461,7 @@ _DEBATE_INSTRUCTIONS = {
     ),
     "challenger": (
         "Test the proposal against the original goal. Consider the best alternative on equal terms. "
-        "Use challenge only for a material failure. At least one blocker must remain open. "
+        "Use challenge only for a material failure. Each challenge must leave at least one blocker open. "
         "Put new risks in blockers, an object mapping unused IDs like B1 to the risk and evidence "
         "needed. If none are new, omit blockers or repeat open IDs with their exact text. "
         "On challenge or approve, close answered IDs only in resolved, mapping each to the reason "
