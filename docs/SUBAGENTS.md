@@ -21,6 +21,20 @@ This guide covers the command-line tools.
 | ZCode | Fixed plan-mode review calls deny `Task`, `Agent`, `Skill`, workflow, shell, and write tools; dynamic workflows are disabled. `extra_args` and coder roles are refused; native MCP must be disabled explicitly. | [Native backend and limits](ZCODE.md) |
 | Gemini | Set `experimental.enableAgents: false` through a private temporary system-settings overlay. Preserve the original system-defaults file location for each child process. | [Configuration and precedence](https://geminicli.com/docs/reference/configuration/), [Settings loader](https://github.com/google-gemini/gemini-cli/blob/main/packages/cli/src/config/settings.ts) |
 
+### Decision debates
+
+In [a debate](USAGE.md#debate-a-decision), all slots use native read-only controls.
+The auditor starts in a separate session. Duet does not share the working directories.
+
+- Claude receives no built-in tools. Duet selects strict MCP settings and disables slash commands.
+- Codex receives settings to disable shell tools, apps, plugins, memory and web search.
+  Duet lists MCP servers, disables each enabled server for the call and checks the result.
+  A failed check blocks launch. Duet does not log the listing.
+- Antigravity receives a profile that requests no tools. The CLI can still add `manage_task`.
+
+These controls apply to fresh and resumed turns. Local instructions, hooks and managed settings
+can still affect an agent. The controls do not isolate the whole operating system.
+
 ### Antigravity
 
 Duet checks the original profile name, conversation ID, and plan
@@ -33,7 +47,7 @@ Only the owner can access the receipt directory. You must own
 `~/.duet` and prevent group or other writes. Duet creates new
 directories with owner-only access.
 
-With `--mode plan`, the profile requests only `read_file`.
+For code reviews with `--mode plan`, the profile requests only `read_file`.
 The regular profile adds `write_file`, `edit_file`, and `run_command`.
 The CLI can add `manage_task` to both. Any denied action in a headless
 result ends the turn with `agent_error` before Duet accepts a reply,

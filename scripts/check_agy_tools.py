@@ -90,10 +90,16 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
 
 def check_scope(server: GeminiFixture, cwd: pathlib.Path, mode: str, expected: set[str]) -> None:
-    agent = duet.Agent(name="agy-fixture", backend="agy", role="reviewer", model=MODEL)
-    partner = duet.Agent(name="partner", backend="codex", role="reviewer")
-    config = duet.DuetConfig(cwd=cwd, agents=[partner, agent], permission_mode=mode,
-                             per_turn_timeout=30, metrics_enabled=False)
+    if mode == "debate":
+        config = duet._debate_config(["--cwd", str(cwd), "--agents", "claude,agy",
+                                      "--partner-model", MODEL, "--task", "Check tool access.",
+                                      "--timeout", "30", "--runs-dir", str(cwd / "runs")])
+        agent = config.agents[1]
+    else:
+        agent = duet.Agent(name="agy-fixture", backend="agy", role="reviewer", model=MODEL)
+        partner = duet.Agent(name="partner", backend="codex", role="reviewer")
+        config = duet.DuetConfig(cwd=cwd, agents=[partner, agent], permission_mode=mode,
+                                 per_turn_timeout=30, metrics_enabled=False)
     initial_id = None
     for phase in ("fresh", "resume"):
         marker = f"duet-native-tools-{mode}-{phase}"
@@ -147,6 +153,7 @@ def main() -> int:
             with patch.dict(os.environ, env, clear=True):
                 check_scope(server, cwd, "plan", READ_TOOLS)
                 check_scope(server, cwd, "acceptEdits", READ_TOOLS | EDIT_TOOLS)
+                check_scope(server, cwd, "debate", set())
         except (duet.AgentRunError, RuntimeError) as error:
             print(f"FAIL: {error}", file=sys.stderr)
             return 1

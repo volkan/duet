@@ -33,6 +33,13 @@ through OpenCode's `build` agent.
 
 ## Run it
 
+To [debate a decision](USAGE.md#debate-a-decision), ask for a challenge.
+Read `decision.md` for the result. A stopped debate can still show a provisional answer.
+
+```text
+/duet Debate whether to use webhooks. One carrier supports only polling.
+```
+
 In OpenCode, use `/duet` alone for [Claude review and Codex fixes](USAGE.md#review-recipe-kickoff).
 The Claude reviewer is [read-only](USAGE.md#read-only-reviewer). An OpenCode
 reviewer can still edit files.

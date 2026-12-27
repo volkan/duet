@@ -1,6 +1,6 @@
 # Duet
 
-Duet pairs two agents to review code or fix a problem. They take turns,
+Duet pairs two agents to review code, fix a problem or debate a decision. They take turns,
 keep separate conversations, and leave a transcript you can inspect.
 
 Use [two models in one command-line tool](https://github.com/volkan/duet/blob/main/docs/USAGE.md#same-backend-peering)
@@ -58,6 +58,16 @@ duet --recipe review
 Claude reviews the code. Codex edits a separate Git worktree.
 Inspect the changes and run your checks before merging.
 For two Codex sessions, use [`duet --recipe codex-review`](https://github.com/volkan/duet/blob/main/docs/USAGE.md#codex-only-review).
+
+### Debate a decision
+
+Ask Claude and Codex to [test a choice](https://github.com/volkan/duet/blob/main/docs/USAGE.md#debate-a-decision).
+
+```bash
+duet debate --task "Should we use webhooks? One carrier supports only polling."
+```
+
+Open `decision.md` for the answer, strongest objection and what would change the answer.
 
 ### Run from an agent
 

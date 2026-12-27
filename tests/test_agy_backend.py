@@ -57,6 +57,28 @@ def mock_native_run(result, *, version="1.5.24", model=None, step_updates=(), on
 
 
 class AgyBackendTests(unittest.TestCase):
+    def test_decision_turns_do_not_grant_file_access_or_peer_directories(self):
+        self.cfg.debate = duet.DebatePolicy(900, 0)
+        self.cfg.permission_mode = "plan"
+        self.agent.name = "challenger"
+        self.agent.role = "reviewer"
+        self.agent.read_only = True
+        self.other.cwd_override = self.cwd / "other"
+
+        def capture(command, **kwargs):
+            root = pathlib.Path(command[command.index("--add-dir") + 1])
+            name = command[command.index("--agent") + 1]
+            profile = (root / ".agents" / "agents" / f"{name}.md").read_text()
+            self.assertIn("tools: []", profile)
+            self.assertIn("inheritMcp: false", profile)
+            self.assertEqual(command.count("--add-dir"), 1)
+            self.assertNotIn(str(self.cwd), kwargs["stdin"])
+            self.assertIn("--disable-slash-commands", command)
+
+        with mock_native_run(native_result(), on_prompt=capture):
+            self.call()
+            self.call(first_turn=False)
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)

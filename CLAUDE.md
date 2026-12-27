@@ -131,9 +131,18 @@ The full how-to and the per-change matrix live in `docs/USAGE.md`
 
 ## Architecture you'll need to read multiple files to grasp
 
+### Decision debates
+
+A debate keeps two agents in `DuetConfig`. The optional auditor gets a fresh session
+after both peers approve. Keep all slots read-only, with separate working directories.
+The revision covers the frozen task and all proposal fields. Never count an edit as a vote.
+For Codex, `_debate_codex_options` checks and disables MCP servers. Send every debate prompt on stdin.
+`_codex_decision_output` reads the UUID from `thread.started` on stdout and requires a complete turn.
+Use the [decision limits](docs/USAGE.md#limits-and-results) and test with `tests/test_debate.py`.
+
 ### Two state objects
 
-- **`Agent`** (dataclass) — `backend` (`claude`|`codex`|`gemini`|`copilot`|`opencode`|`agy`|`zcode`), `role` (`planner`|`coder`|`reviewer`|`triage-reviewer`|custom), `session_id` (mutated across turns), `cwd_override` (set when this agent runs in a worktree), `reasoning_effort` (per-agent override of cfg-level reasoning), `extra_args`, `role_prompt`, `read_only` (narrows this agent below the run's sandbox and permission mode).
+- **`Agent`** (dataclass) — `backend` (`claude`|`codex`|`gemini`|`copilot`|`opencode`|`agy`|`zcode`), `role` (`planner`|`coder`|`reviewer`|`triage-reviewer`|custom), `session_id` (mutated across turns), `cwd_override` (worktree or private debate directory), `reasoning_effort` (per-agent override of cfg-level reasoning), `extra_args`, `role_prompt`, `read_only` (narrows this agent below the run's sandbox and permission mode).
 - **`DuetConfig`** (dataclass) — exactly 2 agents plus orchestration knobs (turns, sentinel, sandbox, permission_mode, deferred `task_from_cmd`, strict worktree settings, run-info path, add_dirs, reasoning).
 
 `run_duet()` is the loop. `_prepare_run` owns allocation, initial phase state, atomic run-info publication, the ZCode launch check, worktree setup, and deferred kickoff before handing control to it. `_execute_turn`, `_derive_seed_or_failure`, `_dry_run_recap_state`, and `ask_force` own later phases; every payload still comes from `_build_run_state`. `build_run_status` builds the secret-minimized status schema and both human/JSON renderers consume it. `main()` delegates validation/config construction to named helpers. Keep this decomposition: the complexity gate fails when branch-heavy setup/status logic is inlined into `run_duet` or `main`.
@@ -290,7 +299,24 @@ These break easily if you only update one place.
 
    Status artifact paths are absolute in new state files; the reader also re-anchors legacy relative paths from the resolved run directory, not `state["cwd"]` (an explicit invocation-relative `--runs-dir` may live elsewhere). Duet PID recognition must handle both `python .../duet.py` source launches and `python .../bin/duet` wheel console scripts. When a sandbox permits signal-0 liveness but blocks command-line inspection, `_is_duet_process` accepts the live PID except PID 1; otherwise installed/sandboxed runs are falsely reported dead between turns or at `force>`.
 
-3. **Codex's flag-set bifurcation and same-cwd isolation.** `codex exec` accepts `--sandbox` and `--cd`; both `codex exec resume <uuid>` and `codex exec resume --last` reject them with "unexpected argument". `call_codex` sends those flags only on a fresh exec; every resume reasserts the selected sandbox with the supported `-c sandbox_mode="<policy>"` override and gets its cwd from `subprocess.Popen(cwd=...)`. Resume picks `resume <uuid>` when `agent.session_id` matches `_CODEX_UUID_RE`, else falls back to `resume --last`. After every Codex turn, `_parse_codex_session_id(err)` takes the first line-start `session id: <uuid>` match (anchored and case-insensitive), then `_resolve_codex_session_pin` preserves an established UUID if stderr reports a different id, keeps the current pin when no id was parsed, or upgrades the legacy `"codex-current"` marker when a real UUID appears. `call_codex` uses `"codex-current"` only when neither source provides a pin. For `codex`/`codex` peers sharing one effective cwd, `run_duet` must fail immediately if either peer's first turn does not produce a UUID, or before any peer with a non-UUID session marker would resume; otherwise `--last` can hijack the other peer's most recent session. Both guard failures finalize `state.json` with `setup_error`. A refused completed reply remains in the transcript with its error and stderr log. Duet discards its cwd-keyed session marker and excludes the reply from review findings and approvals. Different effective cwds (for example via `--worktree`) are allowed to use the fallback. Modern Codex's clap parser also requires options *before* the positional prompt — adding any flag after `full_prompt` is a silent regression that surfaces as a confusing rc=2.
+3. **Codex flags and session IDs.** Use `--sandbox` and `--cd` only with a fresh `codex exec`.
+   Both `resume <uuid>` and `resume --last` reject those flags.
+   On resume, set `-c sandbox_mode="<policy>"`. Set the working directory with `subprocess.Popen(cwd=...)`.
+   Put all flags before the prompt. The Codex argument parser can return exit 2 for a later flag.
+
+   A debate requires the UUID from `thread.started` on every turn.
+   For other runs, `_parse_codex_session_id(err)` reads the first `session id: <uuid>` at the start of a line.
+   It ignores case. If stderr omits the ID or reports a different one, `_resolve_codex_session_pin` keeps the saved UUID.
+   A valid UUID replaces the legacy `"codex-current"` marker.
+
+   If neither source gives a UUID, `call_codex` uses `"codex-current"`.
+   Use `resume <uuid>` when `agent.session_id` matches `_CODEX_UUID_RE`.
+   Only use `resume --last` when the peers have separate working directories or only one uses Codex.
+
+   Two Codex peers in the same directory could resume each other's sessions.
+   Stop with `setup_error` in `state.json` if either first turn lacks a UUID.
+   Apply the same check before resume. Keep a refused reply in the transcript with the error and stderr log.
+   Discard its session marker and exclude the reply from findings and approvals.
 
 ### Convergence and candidate revisions
 
@@ -449,8 +475,21 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
   Store the compatible ID in `Agent.model`. Keep discovery out of dry runs, turns, and
   continuations with saved IDs. Pass exact IDs through unchanged.
 - **Sandbox blocks network by default.** `--sandbox workspace-write` blocks outbound network — `gh`, `curl`, `npm install`, anything DNS — until you opt in. The fix lives in YAML as `extra_args: ["-c", "sandbox_workspace_write.network_access=true"]`. Symptoms: every `gh` call fails with "error connecting to api.github.com". `duet.example.yaml`'s commented `codex-partner` `extra_args` is the canonical opt-in to copy from.
-- **Resume prefers a parsed UUID; `--last` is the fallback.** Modern Codex builds emit a `session id: <uuid>` line on stderr; duet captures it (`_parse_codex_session_id`) and pins the next turn with `codex exec resume <uuid>`, which is robust to other Codex sessions sharing the cwd. When the UUID isn't visible — old Codex builds, parser regressions, or `--continue`-ing a pre-UUID-parsing run that wrote no `session_id` to `state.json` — we fall back to `codex exec resume --last`, which is keyed on cwd; in that mode, don't run parallel codex sessions in the same cwd while a duet is live. Same-cwd `codex`/`codex` peering is stricter: a missing UUID on either peer's first turn is fatal, and a non-UUID resume marker is fatal before the call. `--worktree` isolates one duet Codex peer's cwd from the other, but a parallel codex *inside* that same worktree still races. For an older Codex run with no saved ID, `build_continue_config` uses the peer’s latest successful loop or forced turn. Duet preserves a UUID from that turn when available and uses the legacy `"codex-current"` marker otherwise. The sentinel string `"codex-current"` is a deliberately UUID-shaped non-UUID — `_CODEX_UUID_RE` rejects it, which is how `call_codex` decides between UUID-resume and `--last`-resume.
-- **`extra_args` flags must be option-form only** and go before the positional prompt (see invariant 3 above). For prompts over 64 KiB, Duet uses `-` and sends the combined prompt on stdin.
+- **Session pinning.** A debate requires the same UUID in each `thread.started` event.
+  For other runs, modern Codex prints `session id: <uuid>` on stderr.
+  Duet reads it with `_parse_codex_session_id` and uses `codex exec resume <uuid>`.
+
+  Older clients, parser failures and older saved runs can leave the ID unknown.
+  For a saved run with no ID, `build_continue_config` checks the last successful loop or forced turn for that peer.
+  It keeps a valid UUID. Otherwise, it uses `"codex-current"`.
+  This marker fails `_CODEX_UUID_RE` and selects `codex exec resume --last`.
+
+  The fallback selects the latest session in the working directory.
+  Do not run another Codex session there, even inside a separate `--worktree`.
+  Two Codex peers in one directory must each return a UUID on their first turn.
+  Duet also rejects a missing UUID before either peer resumes.
+- **Codex arguments.** Put `extra_args` before the prompt. Use only options (see invariant 3 above).
+  Duet uses `-` and sends the full prompt on stdin for all debates and for prompts over 64 KiB.
 
 ## Claude-specific quirks
 
@@ -462,11 +501,11 @@ Without indexing, `duet --list` from cwd=A can't see runs created with `--cwd B`
   kickoff as `claude -p /review --model sonnet`; an explicit Claude lead model
   replaces `sonnet` in both places. `REVIEW_EVIDENCE_CRITERIA` is the shared
   evidence text; each review context adds its own missing-check sentence.
-- **Output is JSON-wrapped.** `claude -p ... --output-format json` returns `{"result":"...","session_id":"..."}`. We always re-read `session_id` and write it back to `agent.session_id` so the next turn picks up the rotated id (Claude can return a new session ID). Duet rejects malformed JSON, a non-object response, a non-string result, and a response with `is_error: true`, even at exit code zero.
+- **Output is JSON-wrapped.** `claude -p ... --output-format json` returns `{"result":"...","session_id":"..."}`. In a code review, Duet saves the returned session ID even if it changes. A debate requires an explicit session ID on every reply. It must match the saved ID on resume. This prevents a different session from voting. Even on exit zero, Duet requires a JSON object with a string result. It rejects `is_error: true`.
 - **`--add-dir` is required for any path outside cwd.** Without it Claude silently refuses paths outside `cwd` with a generic permission error. YAML key `add_dirs:` (list); CLI flag `--add-dir` is repeatable. Pre-supply `add_dirs: [..]` (or repeat `--add-dir`) whenever the task writes paths above `cwd`. Duet adds the other agent's worktree path itself when it lies outside this agent's cwd (`_agent_add_dirs`); do not persist it in `add_dirs`.
 - **The message goes on standard input.** Claude Code parses a positional prompt that starts with `-` as an option and exits 1, so `call_claude` passes the message through `stdin`, never in the command list. Duet passes system prompts over 64 KiB using a private temporary file and `--append-system-prompt-file`.
 - **`--effort` is the authoritative reasoning control;** the high/xhigh/max prompt prefixes are belt-and-braces.
-- **Tool denials are silent unless duet surfaces them.** `claude -p` under `acceptEdits` can deny tools such as Bash and still exit 0. `call_claude` reduces the JSON `permission_denials` list to bounded tool-name counts (`parse_claude_tool_denials`: safe names only, at most `TOOL_DENIAL_MAX_NAMES`, the rest under `other`) on `agent.last_tool_denials`, which `call_agent` resets each call. It never keeps `tool_input`, which can hold commands and secrets. A missing field (older CLIs) is `None`, meaning unknown; other backends stay unknown except Antigravity's explicit `denied_actions: []` (see below). Successful loop and forced turns store `history[].tool_denials`; so does a successful recipe review kickoff (`_parse_review_kickoff_output`); failed turns and seed extraction store nothing. Claude denials only warn: they never block convergence.
+- **Tool denials are silent unless duet surfaces them.** `claude -p` under `acceptEdits` can deny tools such as Bash and still exit 0. `call_claude` reduces the JSON `permission_denials` list to bounded tool-name counts (`parse_claude_tool_denials`: safe names only, at most `TOOL_DENIAL_MAX_NAMES`, the rest under `other`) on `agent.last_tool_denials`, which `call_agent` resets each call. It never keeps `tool_input`, which can hold commands and secrets. A missing field (older CLIs) is `None`, meaning unknown; other backends stay unknown except Antigravity's explicit `denied_actions: []` (see below). Successful loop and forced turns store `history[].tool_denials`; so does a successful recipe review kickoff (`_parse_review_kickoff_output`); ordinary failed turns and seed extraction store nothing. A Claude denial warns in code reviews. A debate stops on a denial and keeps the count from a completed reply, even when late. A nonzero Claude exit or `is_error: true` leaves that turn without a count.
 
 ## Gemini-specific quirks
 

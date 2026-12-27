@@ -9,7 +9,7 @@
     {
       "name": "duet",
       "source": "./plugins/duet",
-      "description": "Pair two CLI coding agents in a reviewed loop using the shared Duet skill."
+      "description": "Pair two CLI agents to review code, apply fixes or debate a decision. Track each run with the shared Duet skill."
     }
   ]
 }
