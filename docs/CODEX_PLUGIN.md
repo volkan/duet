@@ -114,8 +114,12 @@ or `--permission-mode bypassPermissions`. These flags remove safeguards.
 $duet Run 'npm test 2>&1' with --turns 4.
 ```
 
+Use a local command whose output you can share with both peers.
+For text from others or unknown sources, follow the
+[skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 Duet treats [command output](USAGE.md#drive-duet-from-any-tool-any-folder)
 as task data. Only you can authorize more work.
+
 Use `duet --report RUN` to inspect [findings and checks](FINDINGS.md).
 Use `--no-finding-reports` to opt out.
 

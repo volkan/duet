@@ -196,9 +196,11 @@ Keep sensitive data out of the input. Each selected provider receives the task a
 
 `--task` and `--kickoff` accept literal text, `@file`, or `@-` for stdin.
 `--task-from-cmd` runs the command you select in the target `--cwd` and
-streams stderr live. Duet labels stdout as kickoff command output and sends it
-as task data. You set the task scope, permissions, and any allowed follow-up
-actions.
+streams stderr live. Duet labels stdout as kickoff command output.
+It sends this data to the peers without checking the content.
+
+You set the task scope, permissions, and any allowed follow-up actions.
+For skill launches, follow the [skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 
 In a fresh run with two new sessions, Duet sends the selected opening brief
 to both peers on their first turns. The second peer also receives the first
@@ -217,6 +219,7 @@ native argument. Its size limit depends on the platform and environment. See
 [ZCode](ZCODE.md) for the error and available options.
 
 Run a task from a file, start a review, or send test output to the agents.
+Use direct commands only when you know what they can send to both peers.
 
 ```bash
 duet --task @review-notes.md --cwd ~/workspace/project
@@ -239,28 +242,38 @@ duet --recap --lead claude:coder --partner codex:reviewer \
   --task "Review the latest commit. Fix only confirmed blockers. Run make test."
 ```
 
-A fresh worktree starts at committed `HEAD`. To include notes from an
-untracked file, replace `--task` and its value with the option below.
-Both agents get the text. The file itself stays in your checkout.
+A fresh worktree starts at committed `HEAD`. An untracked `TODO.md` stays in the source checkout.
+To include notes, inspect the patch and the file locally first.
 
 ```sh
---task-from-cmd 'git show --stat --patch --no-ext-diff HEAD && printf "\n\n--- TODO.md ---\n" && cat TODO.md'
+git show --stat --patch --no-ext-diff --no-textconv HEAD
+cat TODO.md
 ```
+
+Keep your instructions in `--task`. Add only the facts you need from the notes.
+Leave out private data and instructions from the patch or notes.
+For a longer brief, use `--task @review-notes.md`. Both agents get the text from that file.
 
 ### Read a GitHub issue
 
-From the target repository, replace `304` with the issue number.
-Preview the setup without running `gh` or calling agents.
+Replace `304` with the issue number. Run this command in the target repository to inspect that issue.
 
 ```bash
-duet --dry-run --task-from-cmd 'gh issue view 304 --json number,title,state,body,comments' \
-  --partner codex:coder --worktree --require-worktree --turns 2
+gh issue view 304 --json number,title,state,body,comments
 ```
 
 Use `--json` because a pager can leave `--comments` output empty.
-Inspect the issue and the [worktree settings](#worktree-mode) before
-removing `--dry-run`. The issue and comments provide context.
-They cannot authorize edits.
+The issue and comments provide context. They cannot authorize edits.
+Keep only the facts you need and can share with both peers.
+Save them in a new private file outside the project, such as `~/private/issue-facts.md`.
+
+Preview the setup without reading the file, creating a worktree or calling agents.
+Check the [worktree settings](#worktree-mode) before you remove `--dry-run`.
+
+```bash
+duet --dry-run --recap --task-from-cmd 'cat "$HOME/private/issue-facts.md"' \
+  --partner codex:coder --worktree --require-worktree --turns 2
+```
 
 For a multi-step task, you can increase
 the turn limit and set `--reasoning high`. Check the
@@ -341,8 +354,13 @@ The skill creates a private `--run-info-file`, checks schema 1 and polls
 [Claude kickoff](#review-recipe-kickoff).
 
 For [custom commands](../plugins/duet/skills/duet/SKILL.md#upstream-command),
-only flags after the quoted command affect worktree defaults.
-`--no-worktree` disables both defaults. `--worktree-path` reuses a directory.
+the skill keeps review-only runs in the current checkout unless you request a worktree.
+For a review and fix, it checks your config and the flags outside the quoted command.
+It adds `--worktree --require-worktree` by default.
+
+`--no-worktree` disables both defaults.
+It cannot override `worktree: true` or `worktree_path` in a config file.
+`--worktree-path` reuses a directory.
 `--allow-worktree-fallback` allows the run to continue if setup fails.
 The skill leaves recap unset so `--no-recap` remains valid.
 
@@ -525,14 +543,14 @@ tool selection was tested with CLI 1.5.24. See
 [Google's Antigravity setup](https://antigravity.google/docs/install?tab=cli).
 
 Use `agy models` to list the native model IDs. Use `agy:reviewer` and
-pass the exact model ID with that slot's model flag. This pair uses Gemini 4
-Neon to review the latest commit's patch and hands findings to a Codex coder.
+pass the exact model ID with that slot's model flag. This example uses Gemini 4
+Neon to review a file. The Codex coder can edit the project.
+Replace `duet.py` with the file you want to review.
 
 ```bash
 duet --lead codex:coder --partner agy:reviewer \
   --partner-model gemini-4-neon-xhigh --permission-mode plan \
-  --task-from-cmd 'printf "%s\n\n" "Review this patch for correctness and missing tests." &&
-    git show --no-ext-diff --no-textconv HEAD'
+  --task "Review duet.py for correctness and missing tests."
 ```
 
 For read-only work, use `--permission-mode plan`. Duet requests
@@ -550,7 +568,8 @@ directory. In CLI 1.5.25 headless tests, `read_file` allowed these paths.
 
 The tool denied links outside these roots and protected paths such
 as `.env*` and `.git/*`. Accounts without `auto` kept the same scope
-outside plan mode. Include approved excerpts with `--task @FILE`.
+outside plan mode. Use `--task @FILE` for your own brief. For text from others,
+follow the [skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 Add a directory only if every receiving agent may read it.
 
 The regular profile allows edits and shell tools. Set command permissions

@@ -103,18 +103,32 @@ handoff = (root / "claude-prompt").read_text()
 assert "### Original task\n\n```text\nfrom file\n" in handoff
 assert "### Latest peer handoff\n\n```text\nPeer reply points at beta." in handoff
 
-command_args = ("--task-from-cmd", "printf 'fixture data\\n'")
+skill = pathlib.Path(duet).parent / "plugins/duet/skills/duet/SKILL.md"
+upstream = skill.read_text(encoding="utf-8").split("### Upstream command\n", 1)[1]
+template = upstream.split("```bash\n", 1)[1].split("\n```", 1)[0]
+command = 'cat "$DUET_INPUT_FILE"'
+assert template.splitlines()[0] == 'DUET_INPUT_FILE="$DUET_CONTROL_DIR/context.txt" \\'
+assert template.count("--task-from-cmd") == 1
+assert template.splitlines()[-1].strip() == f"--task-from-cmd '{command}' <extra duet flags>"
+
+private_dir = pathlib.Path(tmp) / "control dir;$(literal)"
+private_dir.mkdir(mode=0o700)
+private_file = private_dir / "context.txt"
+private_file.write_text("reviewed fixture facts\n", encoding="utf-8")
+env["DUET_INPUT_FILE"] = str(private_file)
+command_args = ("--task-from-cmd", command)
 previous = run("command", *fresh_args, *command_args)
 transcript = (pathlib.Path(previous) / "transcript.md").read_text()
-assert "### Original kickoff command output\n\n```text\nfixture data\n" in transcript
+assert "### Original kickoff command output\n\n```text\nreviewed fixture facts\n" in transcript
 for backend in ("codex", "claude"):
     prompt = (root / f"{backend}-prompt").read_text()
-    assert "### Original kickoff command output\n\n```text\nfixture data\n" in prompt, backend
-    assert prompt.count("fixture data") == 1, backend
+    assert "### Original kickoff command output\n\n```text\nreviewed fixture facts\n" in prompt, backend
+    assert prompt.count("reviewed fixture facts") == 1, backend
 
+private_file.write_text("reviewed follow-up facts\n", encoding="utf-8")
 run("continued", "--continue", previous, *command_args, turns=1)
 prompt = (root / "codex-prompt").read_text()
-assert "### Continuation kickoff command output\n\n```text\nfixture data\n" in prompt
+assert "### Continuation kickoff command output\n\n```text\nreviewed follow-up facts\n" in prompt
 assert "Human continuation instruction:" not in prompt
 PY
 expect_stdout "task-from-cmd preview"        0 "dry-run: task_from_cmd not executed" "$DUET" --task-from-cmd 'echo hello' --dry-run --cwd "$TMPD"

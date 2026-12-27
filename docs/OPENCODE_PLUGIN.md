@@ -48,12 +48,14 @@ For [Codex or Claude peers](USAGE.md#same-backend-peering), you can name a
 family such as `astra` or `opus`. An [OpenCode peer](#opencode-peer-models)
 needs a provider prefix when you specify a model.
 
-To start with a command, quote it and put the Duet options after it.
+Quote a local command whose output you can share with both peers.
+Put Duet options after it.
+For text from others or unknown sources, follow the
+[skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 
 ```text
 /duet 'npm test 2>&1' --turns 4
-/duet 'gh pr diff' --turns 6 --reasoning high
-/duet 'cat failing-log.txt' --partner opencode:coder --turns 2
+/duet 'cat reviewed-notes.txt' --partner opencode:coder --turns 2
 ```
 
 For a terminal run, call Duet directly. OpenCode v2 removed `run --command`.
