@@ -26,6 +26,12 @@ In Claude Code, install the plugin.
 
 ## Run it
 
+To [debate a decision](USAGE.md#debate-a-decision), ask for a challenge.
+
+```text
+/duet:duet Debate whether to use webhooks. One carrier supports only polling.
+```
+
 For a review without edits, name the target and ask for two reviewers.
 
 ```text

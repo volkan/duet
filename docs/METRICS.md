@@ -5,7 +5,10 @@ records even after you delete a run folder. It uploads nothing.
 
 ## Storage and controls
 
-Duet saves one snapshot per run at `~/.duet/metrics/runs/<UUID>.json`.
+Duet excludes [debates](USAGE.md#debate-a-decision) from collection and refresh.
+This keeps decision votes out of code review results.
+
+For other runs, Duet saves one snapshot at `~/.duet/metrics/runs/<UUID>.json`.
 Run files stay under `--runs-dir`. The index at `~/.duet/runs` helps
 `--list` and `--status` find them.
 

@@ -2490,6 +2490,19 @@ class TestContinueStateHelpers(unittest.TestCase):
 
 
 class TestStatusHelpers(unittest.TestCase):
+    def test_debate_reports_the_shorter_budget_without_changing_the_configured_timeout(self):
+        with tempfile.TemporaryDirectory() as root:
+            run = pathlib.Path(root)
+            (run / "state.json").write_text(json.dumps({
+                "mode": "debate", "phase": "turn_running", "per_turn_timeout": 900,
+                "active_budget_seconds": 4,
+            }))
+            (run / "turn-03-proposer.pid").write_text(str(os.getpid()))
+            status = duet.build_run_status(root)
+        self.assertEqual(status["per_turn_timeout"], 900)
+        self.assertEqual(status["active_turn"]["budget_seconds"], 4)
+        self.assertLessEqual(status["active_turn"]["remaining_seconds"], 4)
+
     def test_positive_int_or_none_is_strict(self) -> None:
         self.assertEqual(duet._positive_int_or_none(42), 42)
         for value in (None, "42", True, False, 0, -1, 1.0):

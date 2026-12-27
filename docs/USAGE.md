@@ -9,6 +9,7 @@ agents, set limits, and check the result.
 - [Installation](#installation)
 - [Upgrade](#upgrade)
 - [Other ways to start](#other-ways-to-start)
+- [Debate a decision](#debate-a-decision)
 - [Drive duet from any tool, any folder](#drive-duet-from-any-tool-any-folder)
 - [Plugin entry points](#plugin-entry-points)
 - [Real loop test](#real-loop-test)
@@ -71,6 +72,119 @@ Built-in roles are `planner`, `coder`, `reviewer`, and `triage-reviewer`.
 Set `role_prompt` in the config to define a role. Both reviewer roles
 ask for tests with new, failing, removed, and large inputs. A reviewer
 who cannot run a check asks the other agent for the command and output.
+
+## Debate a decision
+
+Use `duet debate` when you need a recommendation and a way to test it.
+Give both agents the same question and evidence. The first proposes an answer.
+The second tests the main assumption. It asks when the opposite choice would work better.
+
+Sign in to Claude Code and Codex for this example. Run `duet debate --help` to check CLI support.
+
+```bash
+duet debate --agents claude,codex --duration 15m --turns 6 \
+  --strategy adversarial \
+  --task "Should we move shipment updates from polling to webhooks? Some carriers retry out of order. Some have no webhook API."
+```
+
+For one extra check, sign in to [Antigravity](#antigravity-peers) and add `agy` last.
+Save the question and evidence in a new file named `decision.md`, or use `--task @-` to read standard input.
+
+```bash
+duet debate --agents claude,codex,agy --duration 15m --turns 6 \
+  --strategy adversarial --task @decision.md
+```
+
+The third agent gets one fresh call after the pair agrees.
+Duet sends it the original input, the final proposal and its revision ID.
+Duet omits peer names, votes, objections and the transcript from the handoff.
+The input and proposal can still contain names.
+
+A rejection or failed audit leaves the decision unresolved. The pair's result stays visible.
+
+To have Opus propose and Neon challenge, set both model names.
+
+```bash
+duet debate --agents claude,agy --lead-model opus \
+  --partner-model gemini-4-neon-xhigh --reasoning xhigh --task @decision.md
+```
+
+### Example exchange
+
+This example shortens the messages and revision IDs. The proposed test has not run.
+
+| Call | Speaker | Message |
+|---|---|---|
+| 1 | Proposer | A. Switch every carrier to webhooks to cut requests. |
+| 2 | Challenger | B1. One carrier lacks webhooks. How would we see its updates? B2. A late retry can undo a delivery. Check the carrier's event order. |
+| 3 | Proposer | B. Keep polling where webhooks or sequence numbers are missing. Elsewhere, accept only newer events. Replay one day of deliveries out of order. Keep polling if the replay loses an update. |
+| 4 | Challenger | B1 and B2 closed. Polling covers the gaps. A lower sequence number cannot undo delivery. Approve B. |
+| 5 | Proposer | Approve B. The replay can expose a lost update before rollout. |
+
+A blocker keeps its ID until the challenger accepts the response.
+Only a material risk should block a decision. A reviewer can approve on the first review.
+It must still test the opposite view, name a failure and say what would settle the question.
+
+Both agents must approve the same revision on two successive turns.
+No blocker can stay open. The ID covers the input and the whole proposal.
+An edit clears both votes. A change on call five can need seven calls in total.
+
+Duet reads the task once, including any evidence in it.
+The agents must reply with a versioned JSON object and cite the current revision.
+Only an approval can end with `<<<LGTM>>>` on its own line.
+Quoting the marker inside the task or a proposal gives no vote.
+
+### Limits and results
+
+| Option | Behavior |
+|---|---|
+| `--agents` | Defaults to `claude,codex`. Give two or three comma-separated names. The order sets the roles. |
+| `--lead-model`, `--partner-model`, `--audit-model` | Set the proposer, challenger and optional auditor models. For example, use `--lead-model opus --partner-model astra`. |
+| `--duration` | Give a positive integer followed by `s`, `m` or `h`. The default `15m` covers setup, both peers and any audit. |
+| `--turns` | Allow at least three peer calls. The default is six. A failed call uses a turn. An audit uses one extra call. |
+| `--strategy` | Only `adversarial` is available. The challenger tests the answer and can agree or object. |
+| `--timeout`, `--reasoning` | Set the limit in seconds per call and the effort for all slots. The earlier deadline wins. |
+| `--dry-run` | Check the arguments and write a simulated result. No agent runs. |
+
+Read `decision.md` for the latest answer and strongest objection.
+It shows what to test next and when to change the answer.
+Use `decision.json` for the same result in scripts.
+
+The latest reviewer of this revision supplies the strongest objection.
+Until a reviewer answers, Duet shows the proposer's counterexample.
+Check `strongest_objection_source` to see who raised it.
+
+For example, after a failed audit, `pair` can be `agreed` while `outcome` is `unresolved`.
+Check `audit`, `open_blockers` and `finished_reason`. An unresolved answer is provisional.
+
+Duet preserves the proposal as written. It runs no tests and makes no project edits.
+
+The agents see the proposal in order, so its wording can influence them.
+To check for this effect, swap the agents and their model options.
+Keep the input fixed and compare which facts drive each answer.
+Agreement cannot establish that the answer is correct.
+
+| Exit | Result |
+|---|---|
+| 0 | All required votes passed (`debate_agreed`), or a preview wrote `simulated`. |
+| 1 | The run failed or stopped without agreement. Either peer can flag `insufficient_evidence`. |
+| 2 | The arguments are invalid. |
+
+A first Ctrl-C stops after the current call. A second exits at once with code 130.
+
+Repeated objections to an unchanged answer with no new evidence stop the run as `stalemate`.
+A timeout, invalid response, reported tool denial or failed call stops the run.
+Use [status and stop](#output-layout-and-status-mode) as usual.
+There is no force prompt, retry, continuation, worktree, shell kickoff or verification command.
+
+The supported backends are `claude`, `codex` and `agy`.
+Each runs in a separate temporary directory with [native controls](SUBAGENTS.md#decision-debates).
+Use `--cwd` to set the project for run storage and `--runs-dir` to choose the output folder.
+Use `--run-info-file` for the launch record and `--quiet` to hide live backend logs.
+
+The CLI can check local settings before the first call. Model access still depends on the provider.
+Some clients do not report denials.
+Keep sensitive data out of the input. Each selected provider receives the task and its role-specific input.
 
 ## Drive duet from any tool, any folder
 
@@ -593,6 +707,9 @@ worktree with `verify_cmd`.
 
 ## CLI flags
 
+For `duet debate`, use the [decision options](#limits-and-results).
+The table below covers the main command.
+
 | flag | purpose |
 |---|---|
 | `--version` | print the canonical runtime/package version and exit |
@@ -600,7 +717,7 @@ worktree with `verify_cmd`.
 | `--recipe codex-review` | two Codex sessions: lead reviewer speaks first, partner coder works in a strict worktree, latest committed `HEAD` task, six turns, recap, finding reports, and timeout continuation. No separate kickoff agent; model flags are optional. A lone `--resume-codex` keeps the default task and reviewer-first order. Combining `--resume-codex` with a custom seed, or resuming a Claude lead, starts the partner |
 | `--resume-claude SESSION_ID` | resume an existing Claude conversation as the lead agent. If `--lead/--partner` put Claude elsewhere, duet moves Claude into the lead slot so it can extract the latest message as the seed |
 | `--resume-codex SESSION_ID` | resume Codex as the partner/coder, even if conflicting `--lead/--partner` flags put Codex elsewhere. With an explicit seed, Codex speaks first. Alone with a recipe, retain its default seed: `review` runs its Claude kickoff, while `codex-review` starts its lead reviewer before the resumed coder |
-| `--continue RUN_DIR_OR_ID` | start a new run from a prior run's `state.json`. Restore agents and session IDs, reuse the saved worktree when available, and send the next peer a continuation kickoff. Add human guidance with `--task` or `--kickoff`, or add command output with `--task-from-cmd` |
+| `--continue RUN_DIR_OR_ID` | start a new run from a prior coding or review run's `state.json`. Restore agents and session IDs, reuse the saved worktree when available, and send the next peer a continuation kickoff. Add human guidance with `--task` or `--kickoff`, or add command output with `--task-from-cmd` |
 | `--stop RUN_DIR_OR_ID` | request a graceful stop for one live run. The argument resolves like `--status`. Duet validates the exact supervisor PID and saved process-start identity, then signals only that PID. The active child turn can finish before the run records `force_stop` |
 | `--immediate` | with `--stop`, ask that supervisor to terminate its active child process group and record `force_stop` without waiting for the turn to finish. It does not signal another run or a broad supervisor process group |
 | `--task "…"`, `--task @file`, `--task @-` | task description, used if no resume seed and no kickoff |
@@ -656,6 +773,8 @@ worktree with `verify_cmd`.
 
 ## Central metrics
 
+Decision debates do not write central metrics.
+
 Duet saves [local metrics](METRICS.md) by default in
 `~/.duet/metrics/runs/<UUID>.json`. Snapshots exclude task text, paths,
 credentials, and replies. Use `--no-metrics` for one run or
@@ -692,6 +811,8 @@ runs/                                       # or <cwd>/.duet/runs/ for foreign -
     transcript.md                            # full conversation, human-readable
     recap.md                                 # compact per-turn debug view, if --recap
     review.md                                # local claim assessments, if finding reports enabled
+    decision.md                              # recommendation and objections for a debate
+    decision.json                            # same result for scripts
     feedback.json                            # latest human outcome, only after --feedback
     state.json                               # task, agents, session_ids, history,
                                              # phase, finished_reason, duet_pid,
@@ -827,7 +948,7 @@ $ duet --status 20260506-194122
     last stderr:   2026-05-07T06:43:32Z (15909 bytes)
 ```
 
-Exit codes:
+The table gives `--status` exit codes. A [debate](#limits-and-results) has its own exit codes.
 
 | exit | meaning |
 |---|---|
@@ -903,6 +1024,9 @@ If either lacks one, Duet records `setup_error`. It keeps the reply
 for diagnosis and drops the unsafe handle.
 
 ## Stop conditions and force prompt
+
+[Debates](#limits-and-results) stop without a force prompt.
+These rules describe coding and review runs.
 
 | trigger | result |
 |---|---|
@@ -1015,6 +1139,7 @@ returns 1 while it waits for input.
 ## Codex sandbox and network access
 
 Only Codex uses `--sandbox`. Choose the narrowest mode for your task.
+Debates fix the Codex sandbox at `read-only`, including on resumed turns.
 
 | Mode | Access |
 |---|---|

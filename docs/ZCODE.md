@@ -12,6 +12,14 @@ and say whether you want [findings only](USAGE.md#review-only)
 or [fixes](../README.md#review-and-fix).
 For extra config keys, give ZCode a [local reference](INSTALLATION.md#custom-launches).
 
+ZCode can start [a decision debate](USAGE.md#debate-a-decision) as the host.
+Choose `claude`, `codex` or `agy` as peers.
+Duet cannot verify that ZCode disables all [MCP tools](#native-mcp-prerequisite) for a debate.
+
+```text
+/skill duet Debate whether to use webhooks. One carrier supports only polling.
+```
+
 For a `/duet` shortcut, use your checkout's absolute path.
 Run these commands from the target project.
 

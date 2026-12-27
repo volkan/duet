@@ -1,6 +1,6 @@
 {
   "name": "duet",
-  "description": "Run the shared Duet skill: pair two CLI coding agents for review and implementation, with session persistence, worktree isolation, and structured status checks.",
+  "description": "Pair two CLI agents to review code, apply fixes or debate a decision. Track each run with the shared Duet skill.",
   "version": "0.2.35",
   "author": {
     "name": "Volkan Altan",

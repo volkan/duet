@@ -123,6 +123,30 @@ expect "task-from-cmd preview cannot write"  0 bash -c '
   test ! -e "$2/unexpected-kickoff"
 ' _ "$DUET_ABS" "$TMPD"
 expect "task literal still works"            0 "$DUET" --task "literal" --dry-run --cwd "$TMPD"
+
+expect "root task named debate"                0 "$DUET" --task debate --dry-run --cwd "$TMPD"
+expect_stdout "two-peer decision preview"     0 "simulated" "$DUET" debate --dry-run \
+  --agents claude,codex --duration 15m --turns 6 --strategy adversarial --task "Choose a feed." \
+  --cwd "$TMPD" --runs-dir "$TMPD/decisions"
+expect "decision preview with one audit"      0 "$DUET" debate --dry-run --agents claude,codex,agy \
+  --task @"$TMPD/t.txt" --cwd "$TMPD" --runs-dir "$TMPD/audited" --run-info-file "$TMPD/debate.json"
+expect "decision reports and status"          0 python3 - "$DUET_ABS" "$TMPD/debate.json" <<'PY'
+import json, pathlib, subprocess, sys
+info = json.loads(pathlib.Path(sys.argv[2]).read_text())
+run = pathlib.Path(info["run_dir"])
+report = json.loads((run / "decision.json").read_text())
+assert report["outcome"] == "simulated"
+assert report["peer_calls"] == report["audit_calls"] == 0
+assert "simulated" in (run / "decision.md").read_text()
+assert (run / "transcript.md").is_file()
+status = json.loads(subprocess.check_output([sys.executable, sys.argv[1], "--status", str(run), "--json"]))
+assert status["schema_version"] == 1 and status["finished_reason"] == "dry_run"
+PY
+expect "decision rejects shell commands"      2 "$DUET" debate --dry-run --task "Choose." --verify-cmd true
+expect "decision rejects unsafe backends"     2 "$DUET" debate --dry-run --task "Choose." --agents claude,gemini
+expect "missing decision tool is unresolved"  1 env PATH="$TMPD" "$(python3 -c 'import sys; print(sys.executable)')" "$DUET_ABS" debate \
+  --task "Choose." --cwd "$TMPD" --runs-dir "$TMPD/no-provider"
+
 CONTROL_DIR="$TMPD/control"
 mkdir -p "$CONTROL_DIR"
 RECIPE_INFO="$CONTROL_DIR/recipe-run.json"

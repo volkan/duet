@@ -131,9 +131,16 @@ The full how-to and the per-change matrix live in `docs/USAGE.md`
 
 ## Architecture you'll need to read multiple files to grasp
 
+### Decision debates
+
+A debate keeps two agents in `DuetConfig`. The optional auditor gets a fresh session
+after both peers approve. Keep all slots read-only, with separate working directories.
+The revision covers the frozen task and all proposal fields. Never count an edit as a vote.
+Use the [decision limits](docs/USAGE.md#limits-and-results) and test with `tests/test_debate.py`.
+
 ### Two state objects
 
-- **`Agent`** (dataclass) — `backend` (`claude`|`codex`|`gemini`|`copilot`|`opencode`|`agy`|`zcode`), `role` (`planner`|`coder`|`reviewer`|`triage-reviewer`|custom), `session_id` (mutated across turns), `cwd_override` (set when this agent runs in a worktree), `reasoning_effort` (per-agent override of cfg-level reasoning), `extra_args`, `role_prompt`, `read_only` (narrows this agent below the run's sandbox and permission mode).
+- **`Agent`** (dataclass) — `backend` (`claude`|`codex`|`gemini`|`copilot`|`opencode`|`agy`|`zcode`), `role` (`planner`|`coder`|`reviewer`|`triage-reviewer`|custom), `session_id` (mutated across turns), `cwd_override` (worktree or private debate directory), `reasoning_effort` (per-agent override of cfg-level reasoning), `extra_args`, `role_prompt`, `read_only` (narrows this agent below the run's sandbox and permission mode).
 - **`DuetConfig`** (dataclass) — exactly 2 agents plus orchestration knobs (turns, sentinel, sandbox, permission_mode, deferred `task_from_cmd`, strict worktree settings, run-info path, add_dirs, reasoning).
 
 `run_duet()` is the loop. `_prepare_run` owns allocation, initial phase state, atomic run-info publication, the ZCode launch check, worktree setup, and deferred kickoff before handing control to it. `_execute_turn`, `_derive_seed_or_failure`, `_dry_run_recap_state`, and `ask_force` own later phases; every payload still comes from `_build_run_state`. `build_run_status` builds the secret-minimized status schema and both human/JSON renderers consume it. `main()` delegates validation/config construction to named helpers. Keep this decomposition: the complexity gate fails when branch-heavy setup/status logic is inlined into `run_duet` or `main`.

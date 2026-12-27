@@ -44,6 +44,12 @@ codex plugin add duet@volkan-duet
 
 ## Run it
 
+To [debate a decision](USAGE.md#debate-a-decision), ask for a challenge.
+
+```text
+$duet Debate whether to use webhooks. One carrier supports only polling.
+```
+
 ### Review only
 
 ```text
