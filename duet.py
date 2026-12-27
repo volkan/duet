@@ -86,7 +86,7 @@ from typing import Callable, Iterable, Iterator, Optional
 
 # ---------- defaults ----------
 
-__version__ = "0.2.36"
+__version__ = "0.2.37"
 
 DEFAULT_SENTINEL = "<<<LGTM>>>"
 DEFAULT_SANDBOX = "workspace-write"
