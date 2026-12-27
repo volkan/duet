@@ -329,6 +329,7 @@ acceptance or merge.
 When `tool_denials` is a number above zero, report it and mark claims that
 depend on the denied tools as unverified. The count covers successful loop and
 forced turns and the `review` recipe kickoff, excluding seed extraction.
+Debates also count denials that Claude reports on failed or late turns.
 `null` means that the backend did not report denials.
 
 Never copy `state.json` wholesale into chat or automation. The status schema is

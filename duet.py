@@ -47,6 +47,9 @@ from an explicit task or kickoff, Duet includes that context with the latest
 peer handoff on a fresh agent's first turn after the opener. Subsequent
 handoffs use the latest peer reply and rely on each agent's session memory.
 
+In a debate, every call receives the frozen task and current proposal.
+Codex debates require an explicit thread UUID from the JSON event stream.
+
 Stdlib only. Python 3.9+.
 """
 from __future__ import annotations
@@ -3017,7 +3020,8 @@ def call_claude(agent: Agent, system_prompt: str, message: str,
                 reasoning: Optional[str] = None,
                 stderr_log_path: Optional[pathlib.Path] = None,
                 pid_file_path: Optional[pathlib.Path] = None,
-                add_dirs: Optional[list[pathlib.Path]] = None) -> tuple[str, Optional[str]]:
+                add_dirs: Optional[list[pathlib.Path]] = None,
+                debate: bool = False) -> tuple[str, Optional[str]]:
     """Returns (assistant_text, new_session_id)."""
     eff_cwd = agent.cwd_override or cwd
     if reasoning:
@@ -3070,7 +3074,10 @@ def call_claude(agent: Agent, system_prompt: str, message: str,
     _metrics_record_raw_output(agent, out)
     _metrics_record_claude_metadata(agent, payload)
     agent.last_tool_denials = parse_claude_tool_denials(payload)
-    return payload["result"].rstrip(), payload.get("session_id") or agent.session_id
+    session = payload.get("session_id")
+    if debate and not session:
+        raise AgentRunError(FINISHED_AGENT_ERROR, "claude returned no decision session ID")
+    return payload["result"].rstrip(), session or agent.session_id
 
 
 
@@ -3094,9 +3101,8 @@ def _parse_codex_session_id(stderr: str) -> Optional[str]:
     """Return the first line-start `session id: <uuid>` from Codex stderr.
 
     Prefer the startup line over later stderr content from tools. Returns the
-    UUID lowercased; None if no match. We never parse stdout — Codex puts the
-    assistant reply there and a UUID inside the reply must not be confused for
-    the harness's session pin.
+    UUID lowercased, or None if no match. This parser ignores stdout because
+    the assistant's reply can contain unrelated UUIDs.
     """
     if not stderr:
         return None
@@ -3128,8 +3134,8 @@ def call_codex(agent: Agent, system_prompt: str, message: str,
                debate: bool = False) -> tuple[str, Optional[str]]:
     """Returns (assistant_text, new_session_id).
 
-    Resume strategy: when stderr from a prior turn yielded a UUID we pin to
-    that with `codex exec resume <uuid>`; otherwise we fall back to
+    Debates require a thread.started UUID in the JSON stream on every turn.
+    Other runs pin the UUID from stderr with `codex exec resume <uuid>` or fall back to
     `codex exec resume --last`, which keys on cwd. `agent.session_id` carries
     either the parsed UUID, the sentinel ``"codex-current"`` (meaning "use
     --last"), or ``None`` (no prior turn for this agent).
@@ -3646,6 +3652,7 @@ def _call_claude_backend(agent: Agent, system_prompt: str, message: str,
         agent, system_prompt, message, cfg.cwd,
         permission_mode, cfg.per_turn_timeout, cfg.dry_run,
         reasoning=reasoning,
+        debate=cfg.debate is not None,
         stderr_log_path=stderr_log_path,
         pid_file_path=pid_file_path,
         add_dirs=_agent_add_dirs(agent, cfg),
@@ -6454,10 +6461,12 @@ _DEBATE_INSTRUCTIONS = {
     ),
     "challenger": (
         "Test the proposal against the original goal. Consider the best alternative on equal terms. "
-        "Use challenge only for a material failure. Include blockers, an object mapping stable IDs "
-        "like B1 to the risk and the evidence needed. Keep existing IDs and their exact text. "
-        "For challenge or approve, close answered blockers only by including resolved, mapping "
-        "each closed ID to a reason the answer addresses it. Omitted blockers stay open. "
+        "Use challenge only for a material failure. At least one blocker must remain open. "
+        "Put new risks in blockers, an object mapping unused IDs like B1 to the risk and evidence "
+        "needed. If none are new, omit blockers or repeat open IDs with their exact text. "
+        "On challenge or approve, close answered IDs only in resolved, mapping each to the reason "
+        "the answer addresses it. Omitted IDs stay open. Never list a closed ID in blockers, "
+        "including one in resolved. If a risk returns, give it a new ID. "
         "Approve on any review, even the first, if your test finds no material problem and no "
         "blocker remains. Style alone cannot block. Use defer if evidence cannot support a choice. "
         "For approve include only version, action, revision, rationale and test, plus resolved "
@@ -6605,7 +6614,10 @@ def _parse_decision_reply(text: str, slot: str, position: _Decision) -> dict:
     if (action == "approve") != (body != source):
         raise _InvalidDecision("approval needs exactly one final marker and only approvals may use it")
     fields = _decision_action_fields(slot, action, position)
-    if reply.keys() - fields or fields - {"evidence", "resolved"} - reply.keys():
+    optional = {"evidence", "resolved"}
+    if position.blockers:
+        optional.add("blockers")
+    if reply.keys() - fields or fields - optional - reply.keys():
         raise _InvalidDecision("missing or unexpected fields for action")
     reason = " ".join(_decision_text(reply.get("rationale")).split())
     if len(reason) < CONVERGENCE_RATIONALE_MIN_CHARS:
@@ -6630,6 +6642,8 @@ def _review_blockers(position: _Decision, reply: dict) -> tuple[dict, frozenset[
         if key in closed or pending.get(key, value) != value:
             raise _InvalidDecision("a blocker ID cannot be changed or reused")
         pending[key] = value
+    if reply["action"] == "challenge" and not pending:
+        raise _InvalidDecision("challenge requires an open blocker")
     return pending, closed
 
 

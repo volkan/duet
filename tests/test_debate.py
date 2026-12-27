@@ -371,9 +371,7 @@ class TestDebateCLI(DebateCase):
                 self.assertNotIn("resume", command)
                 self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
 
-    def test_unrelated_codex_session_cannot_cast_a_resumed_vote(self):
-        serials = iter([1, 2, 3])
-
+    def test_resumed_vote_requires_the_same_session_in_the_reply(self):
         def run(cmd, *, stdin, **kwargs):
             if cmd[:3] == ["codex", "mcp", "list"]:
                 return 0, "[]", ""
@@ -383,14 +381,26 @@ class TestDebateCLI(DebateCase):
             body = json.dumps({"version": 1, "revision": data["revision"], "rationale": RATIONALE, **action})
             if number > 1:
                 body += "\n<<<LGTM>>>"
+            if cmd[0] == "claude":
+                if number == 3:
+                    self.assertEqual(cmd[cmd.index("--resume") + 1], "s1")
+                session = final if number == 3 else {"session_id": f"s{number}"}
+                return 0, json.dumps({"result": body, **session}), ""
             return 0, codex_events(f"00000000-0000-0000-0000-{number:012d}", body), ""
 
-        with mock.patch.object(duet.shutil, "which", return_value="codex"):
-            self.assertEqual(1, self.cli("--agents", "codex,codex", child=run))
-        self.read_reports()
-        self.assertEqual(self.report["finished_reason"], "agent_error")
-        self.assertEqual(self.report["peer_calls"], 3)
-        self.assertNotIn("approval_revision", self.state["history"][-1])
+        cases = (("codex", {}), ("claude", {}), ("claude", {"session_id": None}),
+                 ("claude", {"session_id": ""}), ("claude", {"session_id": "unrelated"}))
+        for index, (backend, final) in enumerate(cases):
+            with self.subTest(backend=backend, final=final), \
+                    mock.patch.object(duet.shutil, "which", return_value=backend):
+                serials = iter([1, 2, 3])
+                self.info = self.root / f"launch-{index}.json"
+                self.assertEqual(1, self.cli("--agents", f"{backend},{backend}", child=run))
+                self.read_reports()
+                self.assertEqual(self.report["finished_reason"], "agent_error")
+                self.assertEqual(self.report["peer_calls"], 3)
+                self.assertNotIn("approval_revision", self.state["history"][-1])
+                self.assertIn("decision session", (self.run_dir / "transcript.md").read_text())
 
     def test_codex_cannot_report_success_after_a_tool_attempt_or_partial_turn(self):
         session = "00000000-0000-0000-0000-000000000001"
@@ -720,13 +730,37 @@ class TestDecisionLoop(DebateCase):
     def test_partial_critic_response_retains_the_other_blocker(self):
         issues = {"B1": "Unknown quotas.", "B2": "Some events arrive twice."}
         answers = {"B1": "The pilot stops at the limit.", "B2": "Use a stable event ID."}
-        self.assertEqual(1, self.play(proposal(), challenge(blockers=issues),
-                                      {"action": "answer", "answers": answers},
-                                      challenge(blockers={"B3": "No event ID."},
-                                                resolved={"B1": "The cap protects the pilot."}),
-                                      options=("--turns", "4")))
-        self.assertEqual(self.report["finished_reason"], "max_turns")
-        self.assertEqual(self.report["open_blockers"], {"B2": issues["B2"], "B3": "No event ID."})
+        for pending in (None, {"B2": issues["B2"]}, {"B3": "No event ID."}):
+            with self.subTest(pending=pending):
+                review = {"action": "challenge", "resolved": {"B1": "The cap protects the pilot."}}
+                if pending is not None:
+                    review["blockers"] = pending
+                self.assertEqual(1, self.play(proposal(), challenge(blockers=issues),
+                                              {"action": "answer", "answers": answers}, review,
+                                              options=("--turns", "4")))
+                self.assertEqual(self.report["finished_reason"], "max_turns")
+                self.assertEqual(self.report["open_blockers"], {"B2": issues["B2"], **(pending or {})})
+            self.reset_run()
+
+    def test_challenge_cannot_close_every_issue(self):
+        issues = {"B1": "Unknown quotas.", "B2": "Some events arrive twice."}
+        answer = {"action": "answer", "answers": {"B1": "Limit requests.", "B2": "Check event IDs."}}
+        close_all = {"action": "challenge", "resolved": {"B1": "Capped.", "B2": "Deduplicated."}}
+        self.assertEqual(1, self.play(proposal(), challenge(blockers=issues), answer, close_all))
+        self.assertEqual(self.report["finished_reason"], "invalid_response")
+        self.assertIn("challenge requires an open blocker", self.report["error"])
+        self.assertEqual(self.report["open_blockers"], issues)
+
+    def test_closed_id_cannot_be_reopened_by_a_later_challenge(self):
+        second = {"B2": "Some events arrive twice."}
+        self.assertEqual(1, self.play(proposal(), challenge(),
+                                      {"action": "answer", "answers": {"B1": "Limit requests."}},
+                                      challenge(blockers=second, resolved={"B1": "Capped."}),
+                                      {"action": "answer", "answers": {"B2": "Check the carrier ID."}},
+                                      challenge()))
+        self.assertEqual(self.report["finished_reason"], "invalid_response")
+        self.assertIn("cannot be changed or reused", self.report["error"])
+        self.assertEqual(self.report["open_blockers"], second)
 
     def test_failed_call_uses_one_turn_and_cannot_promote_an_earlier_vote(self):
         failure = duet.AgentRunError("agent_error", "no response")

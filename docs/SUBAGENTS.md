@@ -30,7 +30,7 @@ The auditor starts in a separate session. Duet does not share the working direct
 - Codex receives settings to disable shell tools, apps, plugins, memory and web search.
   Duet lists MCP servers, disables each enabled server for the call and checks the result.
   A failed check blocks launch. Duet does not log the listing.
-- Antigravity receives a profile with an empty tool list.
+- Antigravity receives a profile that requests no tools. The CLI can still add `manage_task`.
 
 These controls apply to fresh and resumed turns. Local instructions, hooks and managed settings
 can still affect an agent. The controls do not isolate the whole operating system.

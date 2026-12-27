@@ -122,6 +122,8 @@ This example shortens the messages and revision IDs. The proposed test has not r
 | 5 | Proposer | Approve B. The replay can expose a lost update before rollout. |
 
 A blocker keeps its ID until the challenger accepts the response.
+The challenger can close one ID and leave the others open without repeating them.
+Each challenge must leave at least one blocker open. A closed ID cannot return.
 Only a material risk should block a decision. A reviewer can approve on the first review.
 It must still test the opposite view, name a failure and say what would settle the question.
 
@@ -206,6 +208,7 @@ Published releases through 0.2.30 sent the brief directly to the opening peer on
 
 Duet sends combined prompts over 64 KiB through standard input for Codex,
 Gemini, Copilot, and OpenCode. Gemini CLI limits this input to 8 MiB.
+Codex debates use standard input for prompts of any size.
 Claude always receives the partner message through standard input. Duet uses
 a private temporary file for Claude system prompts over 64 KiB.
 
@@ -919,13 +922,14 @@ what happened.
 | `turns_used` | Loop and forced turns whose agent calls ended |
 | `last_completed_turn` | Includes `finished_reason` or `null` and the turn's denial count. During turn 1 this can be the kickoff. A completed debate reply keeps `null` on a graceful stop. |
 | `error` | For `invalid_response`, status points to the run files. Read the failure in `decision.md`. |
-| `last_timeout` | Most recent timeout even after a later turn succeeds. Failed turns record no denials, so `tool_denials` is `null`. |
+| `last_timeout` | Most recent timeout even after a later turn succeeds. Outside a debate, a timed-out turn has `null` for `tool_denials`. |
 
 Seed extraction and forced turns enter `turn_running` after the resume
 check. Between forced turns, the phase is `awaiting_force`.
 
 `tool_denials` counts reported denials in successful loop turns, forced
 turns, and the `review` kickoff. It excludes seed extraction.
+Debates also count denials that Claude reports on failed or late turns.
 A positive count means some checks could not run. Status shows no
 tool names or inputs.
 
@@ -1014,15 +1018,16 @@ Models stay with their agents. See [speaking order](#codex-only-review).
 
 | Backend | How Duet resumes the session |
 |---|---|
-| Claude | Reads `session_id` from JSON and passes `--resume <session_id>`. Messages use standard input. The default model is `sonnet`. |
-| Codex | Reads `session id: <uuid>` from stderr, saves it in `state.json` and uses `codex exec resume <uuid>`. |
+| Claude | Reads `session_id` from JSON and passes `--resume <session_id>`. A debate requires the same ID on each reply. Messages use standard input. The default model is `sonnet`. |
+| Codex | Debates read `thread_id` from the `thread.started` event on standard output. Other runs read `session id: <uuid>` from stderr. Duet saves the ID in `state.json` and uses `codex exec resume <uuid>`. |
 | Gemini | Uses `--resume <session_id>`. Missing JSON `session_id` ends the turn with `agent_error`. |
 | Antigravity | Reuses the conversation UUID and plan setting with a [local receipt](SUBAGENTS.md#antigravity). Dry runs create none. |
 | Copilot | Uses `--resume=<session_id>` from `result.sessionId`. Invalid JSON lines, a missing ID, or nonzero `result.exitCode` cause `agent_error`. |
 | OpenCode | Uses `run -s <sessionID>` with the stable top-level ID. A missing ID or error event causes `agent_error` even with exit code 0. |
 | ZCode | Keeps the [session ID, model, and effort](ZCODE.md#session-and-safety-contract). |
 
-Without a Codex UUID, `codex exec resume --last` uses the latest
+A debate stops if Codex omits the UUID. It never uses `--last`.
+In other runs without a Codex UUID, `codex exec resume --last` uses the latest
 session in that directory. Avoid other Codex sessions there, even
 inside a worktree. Two Codex agents sharing a directory require UUIDs.
 If either lacks one, Duet records `setup_error`. It keeps the reply
