@@ -70,6 +70,7 @@ Start a new session.
 | [ZCode](ZCODE.md#host-shortcuts) | `/skill duet` followed by the task, or add `/duet` |
 
 A host starts Duet. The two agents that do the work can use other tools.
+Before you share command output, check the [skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 See [model selection](USAGE.md#same-backend-peering),
 [launch checks](../plugins/duet/skills/duet/SKILL.md#prerequisites),
 and [Codex approval](CODEX_PLUGIN.md#approval-and-escalation).
@@ -134,3 +135,7 @@ Update the skill separately, then start a new session.
 - For manual links, update the checkout. For copies, copy the new files.
 - For native plugins, follow [Claude Code](CLAUDE_CODE_PLUGIN.md#upgrade)
   or [Codex](CODEX_PLUGIN.md#upgrade).
+
+If you see `SKILLS_AUDIT_FLAGGED`, read the [audit findings](https://www.skills.sh/volkan/duet/duet)
+before you use the skill. Compare the audit date with the [skill history](https://github.com/volkan/duet/commits/main/plugins/duet/skills/duet/SKILL.md).
+A successful update does not mean the audit passed.

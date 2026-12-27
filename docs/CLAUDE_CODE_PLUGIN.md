@@ -48,12 +48,14 @@ Duet uses `sonnet` by default. To use Opus for both the kickoff and review,
 add `--lead-model opus`. For the Codex coder, you can name a family with
 `--partner-model sol`. See [model selection](USAGE.md#same-backend-peering).
 
-To start with a command, quote it and put the Duet options after it.
+Quote a local command whose output you can share with both peers.
+Put Duet options after it.
+For text from others or unknown sources, follow the
+[skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 
 ```text
 /duet:duet 'npm test 2>&1' --turns 4
-/duet:duet 'gh pr diff' --turns 6 --reasoning high
-/duet:duet 'cat failing-log.txt' --partner gemini:coder --turns 2 --permission-mode plan
+/duet:duet 'cat reviewed-notes.txt' --partner gemini:coder --turns 2 --permission-mode plan
 ```
 
 Duet runs the command and passes its output as [task data](USAGE.md#drive-duet-from-any-tool-any-folder).

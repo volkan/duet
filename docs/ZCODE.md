@@ -32,6 +32,7 @@ zcode commands inspect duet --json
 
 The link needs a free destination. Restart ZCode and use `/duet`.
 The command passes your arguments to the shared skill.
+Before you share command output, check the [skill input rules](../plugins/duet/skills/duet/SKILL.md#upstream-command).
 
 ## Native review peer
 
