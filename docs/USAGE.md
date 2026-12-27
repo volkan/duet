@@ -170,17 +170,21 @@ Agreement cannot establish that the answer is correct.
 | 1 | The run failed or stopped without agreement. Either peer can flag `insufficient_evidence`. |
 | 2 | The arguments are invalid. |
 
-A first Ctrl-C stops after the current call. A second exits at once with code 130.
+A first Ctrl-C or `duet --stop RUN` lets the current call finish.
+Duet keeps a valid peer proposal that arrives on time. It counts no vote from that call.
+A second Ctrl-C exits at once with code 130.
 
 Repeated objections to an unchanged answer with no new evidence stop the run as `stalemate`.
 A timeout, invalid response, reported tool denial or failed call stops the run.
+Check `error` in `decision.json` for the cause. See `transcript.md` for details.
 Use [status and stop](#output-layout-and-status-mode) as usual.
-There is no force prompt, retry, continuation, worktree, shell kickoff or verification command.
+Duet never retries a call. A native client can reconnect within its time limit.
+There is no force prompt, continuation, worktree, shell kickoff or verification command.
 
 The supported backends are `claude`, `codex` and `agy`.
 Each runs in a separate temporary directory with [native controls](SUBAGENTS.md#decision-debates).
 Use `--cwd` to set the project for run storage and `--runs-dir` to choose the output folder.
-Use `--run-info-file` for the launch record and `--quiet` to hide live backend logs.
+Give `--run-info-file` a new path in an existing folder. Use `--quiet` to hide live backend logs.
 
 The CLI can check local settings before the first call. Model access still depends on the provider.
 Some clients do not report denials.
@@ -910,10 +914,11 @@ what happened.
 |---|---|
 | `health` | `terminal`, `running`, `stuck`, or `error` |
 | `artifacts` | `state`, `transcript`, `recap`, and `worktree` paths |
-| `per_turn_timeout` | Saved positive integer budget. A missing or invalid value makes all three budget fields `null`. |
-| `active_turn` | `budget_seconds` repeats the timeout. `remaining_seconds` subtracts elapsed time and stops at zero. No denial count. |
+| `per_turn_timeout` | Saved positive timeout in seconds. Outside a debate, a missing or invalid value makes all three budget fields `null`. |
+| `active_turn` | `budget_seconds` uses the timeout. A debate caps it at the time left, rounded up to whole seconds. `remaining_seconds` subtracts elapsed time and stops at zero. No denial count. |
 | `turns_used` | Loop and forced turns whose agent calls ended |
-| `last_completed_turn` | Includes `finished_reason` or `null` and the turn's denial count. During turn 1 this can be the kickoff. |
+| `last_completed_turn` | Includes `finished_reason` or `null` and the turn's denial count. During turn 1 this can be the kickoff. A completed debate reply keeps `null` on a graceful stop. |
+| `error` | For `invalid_response`, status points to the run files. Read the failure in `decision.md`. |
 | `last_timeout` | Most recent timeout even after a later turn succeeds. Failed turns record no denials, so `tool_denials` is `null`. |
 
 Seed extraction and forced turns enter `turn_running` after the resume
@@ -1026,7 +1031,10 @@ for diagnosis and drops the unsafe handle.
 ## Stop conditions and force prompt
 
 [Debates](#limits-and-results) stop without a force prompt.
-These rules describe coding and review runs.
+A graceful stop keeps a valid peer reply without a vote. A failed call keeps its failure reason.
+An immediate stop records `force_stop`.
+
+The table covers coding and review runs.
 
 | trigger | result |
 |---|---|

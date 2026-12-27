@@ -14,7 +14,8 @@ For extra config keys, give ZCode a [local reference](INSTALLATION.md#custom-lau
 
 ZCode can start [a decision debate](USAGE.md#debate-a-decision) as the host.
 Choose `claude`, `codex` or `agy` as peers.
-Duet cannot verify that ZCode disables all [MCP tools](#native-mcp-prerequisite) for a debate.
+Duet refuses ZCode as a debate peer even with [MCP](#native-mcp-prerequisite) off.
+Duet can check the setting but cannot verify which tools ZCode makes available.
 
 ```text
 /skill duet Debate whether to use webhooks. One carrier supports only polling.

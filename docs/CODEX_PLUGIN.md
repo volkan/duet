@@ -45,6 +45,7 @@ codex plugin add duet@volkan-duet
 ## Run it
 
 To [debate a decision](USAGE.md#debate-a-decision), ask for a challenge.
+Read `decision.md` for the result. A stopped debate can still show a provisional answer.
 
 ```text
 $duet Debate whether to use webhooks. One carrier supports only polling.

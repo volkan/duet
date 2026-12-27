@@ -5,6 +5,7 @@ an agent, also [install the shared skill](#shared-skill) or a native plugin.
 
 For a [decision debate](USAGE.md#debate-a-decision), check `duet debate --help`.
 Sign in to each CLI you select, including any auditor.
+If a peer fails, check `decision.md` in the [run folder](USAGE.md#output-layout-and-status-mode).
 
 For discussions and decisions in ChatGPT, use the separate
 [Duet plugin (`duet-chatgpt`)](CHATGPT_PLUGIN.md).

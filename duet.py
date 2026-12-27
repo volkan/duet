@@ -6184,19 +6184,20 @@ class _RunContext:
     wt_branch: Optional[str] = None
 
 
-def _validate_run_info_target(cfg: DuetConfig) -> None:
-    if cfg.run_info_file is None:
-        return
-    cfg.run_info_file = cfg.run_info_file.expanduser().resolve()
-    if cfg.run_info_file.exists():
-        raise RunSetupError(
-            f"refusing to overwrite existing --run-info-file: {cfg.run_info_file}"
-        )
-    if not cfg.run_info_file.parent.is_dir():
-        raise RunSetupError(
-            f"--run-info-file parent directory does not exist: "
-            f"{cfg.run_info_file.parent}"
-        )
+def _validate_run_info_target(target: object, parser: Optional[argparse.ArgumentParser] = None
+                              ) -> Optional[pathlib.Path]:
+    path = _resolve_opt_path(target)
+    if path is None:
+        return None
+    if path.exists():
+        message = f"--run-info-file refuses to overwrite existing path: {path}"
+    elif not path.parent.is_dir():
+        message = f"--run-info-file parent directory does not exist: {path.parent}"
+    else:
+        return path
+    if parser is not None:
+        parser.error(message)
+    raise RunSetupError(message)
 
 
 def _print_run_banner(cfg: DuetConfig, context: _RunContext) -> None:
@@ -6537,16 +6538,20 @@ def _decision_revision(task: str, candidate: dict) -> str:
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
+class _InvalidDecision(ValueError):
+    """Only harness-authored diagnostics may reach the decision report."""
+
+
 def _unique_json_fields(pairs: list) -> dict:
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError("duplicate JSON field")
+        raise _InvalidDecision("duplicate JSON field")
     return obj
 
 
 def _decision_text(value: object) -> str:
     if not isinstance(value, str) or not value.strip() or len(value) > 2000:
-        raise ValueError("expected a nonempty string of at most 2000 characters")
+        raise _InvalidDecision("expected a nonempty string of at most 2000 characters")
     value.encode("utf-8")
     return value
 
@@ -6554,12 +6559,12 @@ def _decision_text(value: object) -> str:
 def _validate_decision_fields(reply: dict, key: str, fields: Optional[dict] = None) -> None:
     obj = reply.get(key)
     if not isinstance(obj, dict) or not obj:
-        raise ValueError(f"{key} must be a nonempty object")
+        raise _InvalidDecision(f"{key} must be a nonempty object")
     if fields is not None and obj.keys() != fields.keys():
-        raise ValueError(f"incorrect fields in {key}")
+        raise _InvalidDecision(f"incorrect fields in {key}")
     for name, value in obj.items():
         if fields is None and not re.fullmatch(r"B[1-9][0-9]*", name):
-            raise ValueError(f"invalid blocker ID in {key}")
+            raise _InvalidDecision(f"invalid blocker ID in {key}")
         _decision_text(value)
 
 
@@ -6582,7 +6587,7 @@ def _decision_action_fields(slot: str, action: str, position: _Decision) -> set[
         choices = {"approve", "reject"}
         fields.add("test")
     if action not in choices:
-        raise ValueError(f"unexpected action for {slot}")
+        raise _InvalidDecision(f"unexpected action for {slot}")
     if action in ("challenge", "answer", "revise"):
         fields.add("evidence")
     return fields
@@ -6593,18 +6598,18 @@ def _parse_decision_reply(text: str, slot: str, position: _Decision) -> dict:
     body = source.removesuffix("\n" + DEFAULT_SENTINEL)
     reply = json.loads(body, object_pairs_hook=_unique_json_fields)
     if not isinstance(reply, dict) or type(reply.get("version")) is not int or reply["version"] != 1:
-        raise ValueError("expected version 1")
+        raise _InvalidDecision("expected version 1")
     if "revision" not in reply or reply["revision"] != position.revision:
-        raise ValueError("wrong or missing revision")
+        raise _InvalidDecision("wrong or missing revision")
     action = _decision_text(reply.get("action"))
     if (action == "approve") != (body != source):
-        raise ValueError("approval needs exactly one final marker and only approvals may use it")
+        raise _InvalidDecision("approval needs exactly one final marker and only approvals may use it")
     fields = _decision_action_fields(slot, action, position)
     if reply.keys() - fields or fields - {"evidence", "resolved"} - reply.keys():
-        raise ValueError("missing or unexpected fields for action")
+        raise _InvalidDecision("missing or unexpected fields for action")
     reason = " ".join(_decision_text(reply.get("rationale")).split())
     if len(reason) < CONVERGENCE_RATIONALE_MIN_CHARS:
-        raise ValueError("rationale is too short")
+        raise _InvalidDecision("rationale is too short")
     if "evidence" in reply:
         _decision_text(reply["evidence"])
     for key in ("candidate", "test", "blockers", "answers", "resolved"):
@@ -6618,12 +6623,12 @@ def _review_blockers(position: _Decision, reply: dict) -> tuple[dict, frozenset[
     resolved = reply.get("resolved", {})
     answers = position.last_reply.get("answers", {})
     if not resolved.keys() <= (position.blockers.keys() & answers.keys()):
-        raise ValueError("only an answered open blocker can be closed")
+        raise _InvalidDecision("only an answered open blocker can be closed")
     closed = position.closed.union(resolved)
     pending = {key: value for key, value in position.blockers.items() if key not in closed}
     for key, value in reply.get("blockers", {}).items():
         if key in closed or pending.get(key, value) != value:
-            raise ValueError("a blocker ID cannot be changed or reused")
+            raise _InvalidDecision("a blocker ID cannot be changed or reused")
         pending[key] = value
     return pending, closed
 
@@ -6637,14 +6642,14 @@ def _advance_decision(task: str, position: _Decision, slot: str, reply: dict
         current = dataclasses.replace(current, evidence=position.evidence | {item})
     if slot == "proposer":
         if action in ("answer", "revise") and reply.get("answers", {}).keys() != position.blockers.keys():
-            raise ValueError("answer every open blocker")
+            raise _InvalidDecision("answer every open blocker")
         if action == "answer" and not position.blockers:
-            raise ValueError("nothing to answer")
+            raise _InvalidDecision("nothing to answer")
         if "candidate" in reply:
             candidate = reply["candidate"]
             revision = _decision_revision(task, candidate)
             if revision == position.revision:
-                raise ValueError("revision must change the candidate")
+                raise _InvalidDecision("revision must change the candidate")
             current = dataclasses.replace(current, revision=revision, candidate=candidate)
             if action == "revise":
                 current = dataclasses.replace(current, last_change={
@@ -6665,7 +6670,7 @@ def _advance_decision(task: str, position: _Decision, slot: str, reply: dict
         current = dataclasses.replace(current, audit=reply)
         return current, FINISHED_DEBATE_AGREED if action == "approve" else FINISHED_AUDIT_REJECTED
     if action == "approve" and current.blockers:
-        raise ValueError("approval with open blockers")
+        raise _InvalidDecision("approval with open blockers")
     if action == "defer":
         return current, FINISHED_INSUFFICIENT_EVIDENCE
     return current, None
@@ -6709,6 +6714,8 @@ def _decision_markdown(report: dict) -> str:
         f"Elapsed: {report['elapsed_seconds']}s",
         "Duet ran no tests. Treat claims as unverified. Only an agreed answer has every required vote.",
     ]
+    if report["error"]:
+        lines.extend(["## Failure", _finding_code(report["error"])])
     candidate = report["candidate"]
     source = report["strongest_objection_source"]
     if candidate:
@@ -6753,7 +6760,17 @@ def _decision_markdown(report: dict) -> str:
 
 def _write_decision(cfg: DuetConfig, context: _RunContext, position: _Decision,
                     pair_agreed: bool, reason: str, error: Optional[str] = None) -> dict:
+    if reason == FINISHED_FORCE_STOP:
+        context.log("duet", "stop", "[duet] stop requested", kind="stop")
+    if error is None and context.history:
+        error = context.history[-1].get("error")
+    if reason == FINISHED_TIMEOUT and not error:
+        error = "The debate deadline expired before the next call. See transcript.md."
+        context.log("duet", "error", f"[duet] TIMEOUT: {error}", kind="error")
+    if error:
+        print(f"[duet] ERROR: {error}", file=sys.stderr)
     report = _decision_report(cfg, context.history, position, pair_agreed, reason)
+    report["error"] = error
     write_text_atomic(context.run_dir / "decision.json", json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     path = context.run_dir / "decision.md"
     write_text_atomic(path, _decision_markdown(report))
@@ -6781,6 +6798,15 @@ def _codex_decision_item(event: dict, phase: str) -> Optional[str]:
     return None
 
 
+def _codex_reconnect_notice(event: dict) -> bool:
+    # Codex labels its in-turn reconnect progress as an error even when the stream recovers.
+    message = event.get("message")
+    if event.keys() != {"type", "message"} or not isinstance(message, str):
+        return False
+    match = re.fullmatch(r"Reconnecting\.\.\. ([1-9][0-9]*)/([1-9][0-9]*)(?: \([^\r\n]+\))?", message)
+    return bool(match and int(match[1]) <= int(match[2]))
+
+
 def _codex_decision_output(stdout: str) -> tuple[str, str]:
     # Codex can exit zero and give a final answer after a denied tool call.
     phase = "start"
@@ -6798,6 +6824,8 @@ def _codex_decision_output(stdout: str) -> tuple[str, str]:
                 phase = "turn"
             elif kind == "turn.completed" and phase == "turn":
                 phase = "done"
+            elif kind == "error" and phase == "turn" and reply is None and _codex_reconnect_notice(event):
+                continue
             elif kind in ("item.started", "item.updated", "item.completed"):
                 text = _codex_decision_item(event, phase)
                 if text is not None:
@@ -6880,23 +6908,54 @@ def _debate_interrupt(context: _RunContext, deadline: float) -> Optional[str]:
     return None
 
 
+def _record_decision_error(context: _RunContext, entry: dict, speaker: Agent, exc: Exception) -> None:
+    label = entry["turn_label"]
+    log_path = context.run_dir / f"turn-{label}-{speaker.name}.stderr.log"
+    if log_path.is_file():
+        entry["stderr_log_path"] = str(log_path)
+    if isinstance(exc, AgentRunError):
+        reason = exc.finished_reason
+        block = _agent_failure_block(reason, exc, label, speaker, context.run_dir,
+                                     call_started="stderr_log_path" in entry)
+        first = _error_summary(str(exc), reason)
+        if re.fullmatch(rf"{speaker.backend} exited -?[0-9]+", first):
+            detail = first
+        elif reason == FINISHED_TIMEOUT:
+            detail = f"{speaker.backend} timed out"
+        elif speaker.last_tool_denials:
+            detail = f"{speaker.backend} reported a tool denial"
+        else:
+            detail = f"{speaker.backend} call failed"
+    else:
+        reason = FINISHED_INVALID_RESPONSE
+        problem = str(exc) if isinstance(exc, _InvalidDecision) else "expected one UTF-8 JSON object"
+        detail = f"Invalid decision response: {problem}"
+        block = detail
+    context.log("duet", "error", block, kind="error")
+    entry["finished_reason"] = reason
+    entry["error"] = f"{speaker.name}: {detail}. See transcript.md."
+
+
 def _debate_turn(cfg: DuetConfig, context: _RunContext, speaker: Agent, position: _Decision
                  ) -> tuple[_Decision, Optional[str]]:
     turn = len(context.history) + 1
     label = f"{turn:02d}"
     message = _decision_request(cfg.task, position, speaker.name)
     deadline = min(cfg.debate.deadline, time.monotonic() + cfg.per_turn_timeout)
+    if interrupted := _debate_interrupt(context, deadline):
+        return position, interrupted
     state = _build_run_state(cfg, turns_used=_loop_turn_count(context.history), history=context.history,
                              finished_reason=None, phase="turn_running", transcript_path=context.transcript_path,
                              recap_path=context.recap_path)
     state["active_budget_seconds"] = max(1, math.ceil(deadline - time.monotonic()))
     _write_run_state(context.state_path, state)
-    interrupted = _debate_interrupt(context, deadline)
-    if interrupted:
+    if interrupted := _debate_interrupt(context, deadline):
         return position, interrupted
     with _child_limit(deadline, context.stop):
         raw, error, elapsed = _invoke_turn(cfg, turn=turn, label=label, speaker=speaker, message=message,
                                           first_turn=speaker.session_id is None, run_dir=context.run_dir)
+    if context.stop.requested and error and isinstance(error.__cause__ or error, InterruptedError):
+        return position, FINISHED_FORCE_STOP
     entry = {
         "agent": speaker.name, "turn": turn, "turn_label": label, "elapsed_s": elapsed,
         "kind": "final_review" if speaker.name == "auditor" else "agent",
@@ -6908,7 +6967,8 @@ def _debate_turn(cfg: DuetConfig, context: _RunContext, speaker: Agent, position
         if raw:
             raw.encode("utf-8")
             context.log(speaker.name, speaker.role, _finding_code(raw))
-        if context.stop.requested:
+        if context.stop.reason == "SIGTERM":
+            entry["finished_reason"] = FINISHED_FORCE_STOP
             return position, FINISHED_FORCE_STOP
         if time.monotonic() >= deadline:
             raise AgentRunError(FINISHED_TIMEOUT, "decision deadline reached")
@@ -6919,25 +6979,20 @@ def _debate_turn(cfg: DuetConfig, context: _RunContext, speaker: Agent, position
         _check_debate_session(cfg, speaker)
         reply = _parse_decision_reply(raw or "", speaker.name, position)
         updated, reason = _advance_decision(cfg.task, position, speaker.name, reply)
-        interrupted = _debate_interrupt(context, deadline)
-        if interrupted:
-            entry["finished_reason"] = interrupted
-            return position, interrupted
-        if reply["action"] == "approve" and speaker.name != "auditor":
-            entry["approval_revision"] = position.revision
+        if time.monotonic() >= deadline:
+            raise AgentRunError(FINISHED_TIMEOUT, "decision deadline reached")
+        if context.stop.requested and speaker.name == "auditor":
+            return position, FINISHED_FORCE_STOP
         entry["action"] = reply["action"]
         entry["revision"] = updated.revision
+        if context.stop.requested:
+            return updated, FINISHED_FORCE_STOP
+        if reply["action"] == "approve" and speaker.name != "auditor":
+            entry["approval_revision"] = position.revision
         return updated, reason
-    except (ValueError, RecursionError) as exc:
-        # Keep malformed provider text out of control-plane output.
-        entry["finished_reason"] = FINISHED_INVALID_RESPONSE
-        context.log("duet", "error", f"Invalid decision response: {exc}", kind="error")
-    except AgentRunError as exc:
-        reason = exc.finished_reason
-        entry["finished_reason"] = reason
-        context.log("duet", "error", _agent_failure_block(reason, exc, label, speaker, context.run_dir),
-                    kind="error")
-    return position, entry["finished_reason"]
+    except (ValueError, RecursionError, AgentRunError) as exc:
+        _record_decision_error(context, entry, speaker, exc)
+        return position, entry["finished_reason"]
 
 
 def _run_debate(cfg: DuetConfig, context: _RunContext) -> dict:
@@ -6947,10 +7002,11 @@ def _run_debate(cfg: DuetConfig, context: _RunContext) -> dict:
         try:
             _debate_setup(cfg, context, stack)
         except (RunSetupError, ValueError, OSError, subprocess.TimeoutExpired) as exc:
-            reason = _debate_interrupt(context, cfg.debate.deadline) or FINISHED_SETUP_ERROR
+            if interrupted := _debate_interrupt(context, cfg.debate.deadline):
+                return _write_decision(cfg, context, position, False, interrupted)
             context.log("duet", "error", f"[duet] SETUP ERROR: {exc}", kind="error")
-            print(f"[duet] ERROR: {exc}", file=sys.stderr)
-            return _write_decision(cfg, context, position, False, reason, _error_summary(str(exc), reason))
+            return _write_decision(cfg, context, position, False, FINISHED_SETUP_ERROR,
+                                   _error_summary(str(exc), FINISHED_SETUP_ERROR))
         if cfg.dry_run:
             return _write_decision(cfg, context, position, False, "dry_run")
         for index in range(cfg.max_turns):
@@ -6969,7 +7025,7 @@ def _run_debate(cfg: DuetConfig, context: _RunContext) -> dict:
 
 def _prepare_run(cfg: DuetConfig) -> tuple[_RunContext, Optional[dict]]:
     """Allocate, publish launch metadata, isolate, and run deferred kickoff."""
-    _validate_run_info_target(cfg)
+    cfg.run_info_file = _validate_run_info_target(cfg.run_info_file)
     run_dir, run_id = _allocate_run_dir(cfg)
     _begin_run_metrics(cfg)
     transcript_path = run_dir / "transcript.md"
@@ -7021,7 +7077,6 @@ def _prepare_run(cfg: DuetConfig) -> tuple[_RunContext, Optional[dict]]:
         if cfg.debate:
             message = f"unable to publish --run-info-file: {exc}"
             context.log("duet", "error", f"[duet] SETUP ERROR: {message}", kind="error")
-            print(f"[duet] ERROR: {message}", file=sys.stderr)
             return context, _write_decision(cfg, context, _Decision(), False, FINISHED_SETUP_ERROR, message)
         state = _launch_failure_state(
             cfg, reason=FINISHED_SETUP_ERROR,
@@ -8271,6 +8326,7 @@ def build_run_status(arg: str) -> dict:
             if reason in {
                 FINISHED_TIMEOUT,
                 FINISHED_AGENT_ERROR,
+                FINISHED_INVALID_RESPONSE,
                 FINISHED_KICKOFF_ERROR,
                 FINISHED_SETUP_ERROR,
             }
@@ -10458,6 +10514,7 @@ def _debate_config(argv: list[str]) -> DuetConfig:
     ap.add_argument("--no-metrics", action="store_true", help="debates always exclude central metrics")
     ap.add_argument("--quiet", action="store_true", help="suppress live backend stderr")
     args = ap.parse_args(argv)
+    _validate_run_info_target(args.run_info_file, ap)
     requested = "claude,codex" if args.agents is None else args.agents
     names = [name.strip() for name in requested.split(",")]
     if len(names) not in (2, 3) or not all(names):
@@ -11059,18 +11116,7 @@ def _validate_run_arguments(args: argparse.Namespace,
             "--continue reuses the saved worktree; use --worktree-path "
             "to override it"
         )
-    if args.run_info_file:
-        run_info_path = pathlib.Path(args.run_info_file).expanduser().resolve()
-        if run_info_path.exists():
-            parser.error(
-                f"--run-info-file refuses to overwrite existing path: "
-                f"{run_info_path}"
-            )
-        if not run_info_path.parent.is_dir():
-            parser.error(
-                f"--run-info-file parent directory does not exist: "
-                f"{run_info_path.parent}"
-            )
+    _validate_run_info_target(args.run_info_file, parser)
 
 
 def _config_from_args(args: argparse.Namespace,

@@ -35,6 +35,7 @@ TEST = {
     "settle": "Measure the maximum delay per carrier under load.",
 }
 RATIONALE = "The fallback covers every carrier in the supplied case."
+RECONNECT = {"type": "error", "message": "Reconnecting... 1/5 (stream closed before response.completed)"}
 
 
 def proposal(**fields):
@@ -144,6 +145,30 @@ class TestDebateCLI(DebateCase):
                 self.assertEqual(self.cli("--dry-run", *args), 2, self.out.getvalue())
                 self.assertFalse(self.runs.exists())
 
+    def test_invalid_launch_paths_are_usage_errors_before_allocation(self):
+        occupied = self.info
+        occupied.write_text("keep")
+        for path in (occupied, self.root / "missing" / "new.json"):
+            with self.subTest(path=path):
+                self.info = path
+                self.assertEqual(self.cli("--dry-run"), 2, self.out.getvalue())
+                self.assertIn("--run-info-file", self.out.getvalue())
+                self.assertFalse(self.runs.exists())
+                self.assertEqual(occupied.read_text(), "keep")
+
+    def test_launch_file_failure_reports_one_error_and_starts_no_call(self):
+        with mock.patch.object(duet, "_publish_run_info", side_effect=OSError("read-only folder")), \
+                mock.patch.object(duet, "call_agent") as call:
+            self.assertEqual(self.cli(), 1)
+        call.assert_not_called()
+        self.assertFalse(self.info.exists())
+        self.assertEqual(self.out.getvalue().count("unable to publish --run-info-file"), 1)
+        report_path, = self.runs.glob("*/decision.json")
+        report = json.loads(report_path.read_text())
+        self.assertEqual(report["finished_reason"], "setup_error")
+        self.assertIn("read-only folder", report["error"])
+        self.assertEqual(report["peer_calls"], 0)
+
     def test_absent_audit_binary_blocks_both_peers(self):
         with mock.patch.object(duet.shutil, "which", side_effect=lambda name: None if name == "agy" else name), \
                 mock.patch.object(duet, "call_agent") as call:
@@ -228,6 +253,7 @@ class TestDebateCLI(DebateCase):
         with mock.patch.object(duet.shutil, "which", side_effect=lambda name: name), \
                 mock.patch.object(duet, "_check_agy_version", side_effect=probe), \
                 mock.patch.object(duet.time, "monotonic", side_effect=lambda: self.now), \
+                mock.patch.object(duet, "_write_run_state", wraps=duet._write_run_state) as publish, \
                 mock.patch.object(duet, "call_agent") as call:
             code = self.cli("--duration", "1s", "--agents", "claude,codex,agy")
         self.assertEqual(code, 1)
@@ -235,6 +261,38 @@ class TestDebateCLI(DebateCase):
         self.read_reports()
         self.assertEqual(self.report["finished_reason"], "timeout")
         self.assertGreaterEqual(self.report["elapsed_seconds"], 1)
+        self.assertIn("deadline", self.report["error"])
+        self.assertIn(self.report["error"], self.markdown)
+        self.assertNotIn("turn_running", [write.args[1]["phase"] for write in publish.call_args_list])
+
+    def test_stop_during_state_write_or_native_setup_cannot_start_a_peer(self):
+        publish = duet._write_run_state
+        for stage in ("state", "native"):
+            stop = duet.StopFlag()
+            attempts = []
+
+            def save(path, state):
+                publish(path, state)
+                if stage == "state" and state["phase"] == "turn_running":
+                    stop.request("run_stop")
+
+            def launch(cmd, **kwargs):
+                attempts.append(cmd[0])
+                if stage == "native":
+                    stop.request("run_stop")
+                duet._child_cutoff()
+                raise AssertionError("would launch a peer")
+
+            with self.subTest(stage=stage), mock.patch.object(duet, "StopFlag", return_value=stop), \
+                    mock.patch.object(duet, "_write_run_state", side_effect=save), \
+                    mock.patch.object(duet.shutil, "which", side_effect=lambda name: name):
+                self.info = self.root / f"{stage}.json"
+                self.assertEqual(1, self.cli("--agents", "claude,claude", child=launch))
+                self.read_reports()
+                self.assertEqual(self.report["finished_reason"], "force_stop")
+                self.assertEqual(self.report["peer_calls"], 0)
+                self.assertFalse(self.state["history"])
+                self.assertEqual(attempts, ["claude"] if stage == "native" else [])
 
     def test_native_fresh_and_resumed_peers_keep_read_only_and_isolated(self):
         requests = []
@@ -272,7 +330,7 @@ class TestDebateCLI(DebateCase):
                 self.assertNotIn(str(self.runs), raw)
                 self.assertNotIn("Pilot expires", raw)
                 return 0, codex_events(audit_id, response), ""
-            return 0, codex_events(peer_id, response), ""
+            return 0, codex_events(peer_id, response, RECONNECT), ""
 
         with mock.patch.object(duet.shutil, "which", side_effect=lambda name: name):
             code = self.cli("--agents", "claude,codex,codex", "--lead-model", "opus",
@@ -341,7 +399,13 @@ class TestDebateCLI(DebateCase):
         incomplete = clean.rsplit("\n", 1)[0]
         for result in [
                 incomplete, "not json\n" + clean,
-                codex_events(session, body, {"type": "turn.failed"}),
+                codex_events(session, body, RECONNECT).rsplit("\n", 1)[0],
+                codex_events(session, body, {"type": "error", "message": "tool denied"}),
+                codex_events(session, body, {**RECONNECT, "item": {"type": "command_execution"}}),
+                codex_events(session, body, {"type": "error", "message": "Reconnecting... 2/1"}),
+                codex_events(session, body, RECONNECT, {"type": "turn.failed"}),
+                codex_events(session, body, RECONNECT,
+                             {"type": "item.completed", "item": {"type": "command_execution"}}),
                 codex_events(session, body, {"type": "item.started", "item": {"type": "mcp_tool_call"}}),
                 codex_events(session, body, {"type": "item.completed",
                                              "item": {"type": "file_change", "status": "failed"}}),
@@ -539,6 +603,49 @@ class TestDecisionLoop(DebateCase):
                 self.assertNotIn("approval_revision", self.state["history"][-1])
                 self.reset_run()
 
+    def test_graceful_stop_keeps_a_revision_but_cannot_cast_a_vote_or_accept_an_audit(self):
+        changed = {**CANDIDATE, "decision": "Try a hybrid."}
+        for step, audit in (({"action": "revise", "candidate": changed}, False),
+                            (approve(), False), (approve(), True)):
+            with self.subTest(action=step["action"], audit=audit):
+                stop = duet.StopFlag()
+
+                def finish(request):
+                    stop.request("run_stop")
+                    return step
+
+                steps = [proposal(), approve()]
+                if audit:
+                    steps.append(approve())
+                with mock.patch.object(duet, "StopFlag", return_value=stop):
+                    self.assertEqual(1, self.play(*steps, finish, agents="claude,codex,claude"))
+                self.assertEqual(self.report["finished_reason"], "force_stop")
+                self.assertEqual(self.report["candidate"], step.get("candidate", CANDIDATE))
+                self.assertEqual(self.report["pair"], "agreed" if audit else "unresolved")
+                self.assertEqual(self.report["audit"], "failed" if audit else "not_run")
+                self.assertNotIn("auditor", self.report["reviews"])
+                self.assertNotIn("approval_revision", self.state["history"][-1])
+                self.reset_run()
+
+    def test_graceful_stop_cannot_hide_a_late_or_invalid_reply(self):
+        for step, seconds, reason in [(proposal(), 2, "timeout"), ("not JSON", 0, "invalid_response")]:
+            with self.subTest(reason=reason):
+                stop = duet.StopFlag()
+
+                def finish(request):
+                    stop.request("SIGINT")
+                    return step
+
+                with mock.patch.object(duet, "StopFlag", return_value=stop):
+                    self.assertEqual(1, self.play(finish, durations=(seconds,), options=("--duration", "1s")))
+                self.assertEqual(self.report["finished_reason"], reason)
+                self.assertIsNone(self.report["candidate"])
+                status = duet.build_run_status(str(self.run_dir))
+                self.assertEqual(status["last_completed_turn"]["finished_reason"], reason)
+                if seconds:
+                    self.assertEqual(status["last_timeout"]["agent"], "proposer")
+                self.reset_run()
+
     def test_final_vote_must_be_validated_inside_the_budget(self):
         advance = duet._advance_decision
 
@@ -713,14 +820,26 @@ class TestDecisionLoop(DebateCase):
         self.assertEqual(self.report["finished_reason"], "invalid_response")
         self.assertEqual(self.report["peer_calls"], 1)
 
+    def test_bad_revision_shows_the_reason_without_repeating_the_reply(self):
+        self.assertEqual(1, self.play(proposal(), approve(revision="private-canary")))
+        self.assertEqual(self.report["finished_reason"], "invalid_response")
+        for output in (self.out.getvalue(), self.markdown, self.report["error"],
+                       self.state["error"], self.state["history"][-1]["error"]):
+            self.assertIn("wrong or missing revision", output)
+            self.assertIn("transcript.md", output)
+            self.assertNotIn("private-canary", output)
+        status = duet.build_run_status(str(self.run_dir))
+        self.assertIn("invalid_response", status["error"])
+        self.assertNotIn("private-canary", json.dumps(status))
+
 
 class TestDebateProcesses(DebateCase):
-    def run_child(self, body, *options):
-        fake = self.root / "claude"
+    def run_child(self, body, *options, backend="claude", expected_calls=1):
+        fake = self.root / backend
         fake.write_text(f"#!{sys.executable}\n" + body)
         fake.chmod(0o700)
         proc = subprocess.run(
-            [sys.executable, str(DUET), "debate", "--agents", "claude,claude",
+            [sys.executable, str(DUET), "debate", "--agents", f"{backend},{backend}",
              "--cwd", str(self.project), "--task", TASK, "--runs-dir", str(self.runs),
              "--run-info-file", str(self.info), *options],
             env={**os.environ, "HOME": str(self.root), "PATH": str(self.root), "DUET_METRICS": "0"},
@@ -728,8 +847,34 @@ class TestDebateProcesses(DebateCase):
         )
         self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
         self.read_reports()
-        self.assertEqual(self.report["peer_calls"], 1)
+        self.assertEqual(self.report["peer_calls"], expected_calls)
         self.assertFalse(list(self.run_dir.glob("*.pid")))
+        return proc
+
+    def test_failure_after_graceful_stop_keeps_exit_code_and_private_diagnostics(self):
+        proc = self.run_child("import os, signal, sys\nos.kill(os.getppid(), signal.SIGINT)\n"
+                              "print('private-canary', file=sys.stderr)\nsys.exit(1)\n", "--quiet")
+        self.assertEqual(self.report["finished_reason"], "agent_error")
+        entry = self.state["history"][-1]
+        self.assertEqual(entry["finished_reason"], "agent_error")
+        self.assertIn("private-canary", Path(entry["stderr_log_path"]).read_text())
+        for output in (proc.stderr, self.markdown, self.report["error"], self.state["error"], entry["error"]):
+            self.assertIn("claude exited 1", output)
+            self.assertIn("transcript.md", output)
+            self.assertNotIn("private-canary", output)
+        self.assertNotIn("private-canary", json.dumps(duet.build_run_status(str(self.run_dir))))
+
+    def test_deadline_kills_a_hanging_setup_probe_before_inference(self):
+        marker = self.root / "probe"
+        self.run_child("import sys, time\n"
+                       f"with open({str(marker)!r}, 'w') as stream:\n"
+                       "    stream.write(' '.join(sys.argv[1:]))\n"
+                       "time.sleep(30)\n",
+                       "--duration", "1s", "--timeout", "20", backend="agy", expected_calls=0)
+        self.assertEqual(marker.read_text(), "--version")
+        self.assertEqual(self.report["finished_reason"], "timeout")
+        self.assertIn("deadline", self.report["error"])
+        self.assertLess(self.report["elapsed_seconds"], 3)
 
     def test_deadline_kills_a_hanging_child_and_removes_pid(self):
         import fcntl
@@ -749,9 +894,18 @@ else:
         with lock.open() as stream:
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
 
-    def test_ctrl_c_during_proposal_stops_before_challenger(self):
+    def test_interrupt_during_proposal_records_the_stop_before_challenger(self):
         body = {"version": 1, "revision": None, "rationale": RATIONALE, **proposal()}
         envelope = json.dumps({"result": json.dumps(body), "session_id": "one"})
-        self.run_child("import os, signal\nos.kill(os.getppid(), signal.SIGINT)\n"
-                       f"print({envelope!r})\n")
-        self.assertEqual(self.report["finished_reason"], "force_stop")
+        for sig, finish in (("SIGINT", f"print({envelope!r})"), ("SIGTERM", "time.sleep(30)")):
+            with self.subTest(signal=sig):
+                self.info = self.root / f"{sig}.json"
+                self.run_child(f"import os, signal, time\nos.kill(os.getppid(), signal.{sig})\n{finish}\n")
+                self.assertEqual(self.report["finished_reason"], "force_stop")
+                self.assertEqual(self.report["candidate"], CANDIDATE if sig == "SIGINT" else None)
+                self.assertEqual(self.report["pair"], "unresolved")
+                reason = "force_stop" if sig == "SIGTERM" else None
+                self.assertEqual(self.state["history"][-1].get("finished_reason"), reason)
+                status = duet.build_run_status(str(self.run_dir))
+                self.assertEqual(status["last_completed_turn"]["finished_reason"], reason)
+                self.assertIn("[duet] stop requested", (self.run_dir / "transcript.md").read_text())

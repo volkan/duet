@@ -308,6 +308,8 @@ result; do not inspect `state.json` as a replacement interface.
 For `agent_error` or `timeout`, status reports only `inspect artifacts`.
 Read the last `[duet] AGENT ERROR` or `[duet] TIMEOUT` block in
 `artifacts.transcript` and the stderr log that it names.
+For a debate failure, including `invalid_response`, check `error` in
+`decision.json`. Report the cause without copying private provider output.
 For `setup_error`, read the `[duet] SETUP ERROR` transcript block when present.
 Otherwise, report the `[duet] ERROR:` message from the Duet process output.
 For `kickoff_error`, read the transcript excerpt and the stderr log it names.
@@ -357,6 +359,7 @@ directory. Check the original exit code and final status. Relay the
 recommendation, strongest objection, next test, what would change the
 answer, any open IDs, and the pair and audit results. Mark provisional
 answers and simulated previews. Only `debate_agreed` can mean live agreement.
+A graceful stop can keep a proposal. It cannot grant a vote on the stopped turn.
 Do not claim a proposed test ran. Do not treat agreement as authority to
 act. Skip the finding report and continuation steps for debates.
 

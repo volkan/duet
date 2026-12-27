@@ -144,6 +144,8 @@ assert status["schema_version"] == 1 and status["finished_reason"] == "dry_run"
 PY
 expect "decision rejects shell commands"      2 "$DUET" debate --dry-run --task "Choose." --verify-cmd true
 expect "decision rejects unsafe backends"     2 "$DUET" debate --dry-run --task "Choose." --agents claude,gemini
+expect "decision rejects a used launch file"  2 "$DUET" debate --dry-run --task "Choose." \
+  --cwd "$TMPD" --run-info-file "$TMPD/debate.json"
 expect "missing decision tool is unresolved"  1 env PATH="$TMPD" "$(python3 -c 'import sys; print(sys.executable)')" "$DUET_ABS" debate \
   --task "Choose." --cwd "$TMPD" --runs-dir "$TMPD/no-provider"
 
@@ -829,6 +831,14 @@ cat > "$REVISION_CHANGED_RUN/state.json" <<'JSON'
 JSON
 expect_stdout "revision changed is a terminal status" 0 '"finished_reason": "revision_changed"' \
   "$DUET" --status "$REVISION_CHANGED_RUN" --json
+
+INVALID_DECISION="$TMPD/invalid-decision"
+mkdir -p "$INVALID_DECISION"
+cat > "$INVALID_DECISION/state.json" <<'JSON'
+{"phase":"finished","mode":"debate","turns_used":1,"agents":[],"history":[],"finished_reason":"invalid_response"}
+JSON
+expect_stdout "invalid decision points to artifacts" 0 '"error": "run finished with invalid_response; inspect artifacts"' \
+  "$DUET" --status "$INVALID_DECISION" --json
 
 # Synthetic mid-run state.json with a stale (or unrelated) duet_pid → exit 2.
 # We use PID 1 (init) which is alive but whose cmdline does not contain
