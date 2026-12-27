@@ -1,6 +1,6 @@
 {
   "name": "duet",
-  "version": "0.2.36",
+  "version": "0.2.37",
   "description": "Pair two CLI agents to review code, apply fixes or debate a decision. Track each run with the shared Duet skill.",
   "author": {
     "name": "Volkan Altan",
