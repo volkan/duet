@@ -371,6 +371,35 @@ class TestDebateCLI(DebateCase):
                 self.assertNotIn("resume", command)
                 self.assertEqual(command[command.index("--sandbox") + 1], "read-only")
 
+    def test_claude_denial_counts_require_a_completed_reply_even_on_rejected_turns(self):
+        body = json.dumps({"version": 1, "revision": None, "rationale": RATIONALE, **proposal()})
+        cases = [
+            (0, {"session_id": "s1"}, 0, 1),
+            (0, {}, 0, 1),
+            (0, {"session_id": "s1"}, 1, 1),
+            (1, {"session_id": "s1"}, 0, None),
+            (0, {"session_id": "s1", "is_error": True}, 0, None),
+        ]
+        for index, (rc, fields, elapsed, count) in enumerate(cases):
+            def run(cmd, **kwargs):
+                self.now += elapsed
+                return rc, json.dumps({"result": body, "permission_denials": [{"tool_name": "Read"}], **fields}), ""
+
+            with self.subTest(rc=rc, fields=fields, elapsed=elapsed), \
+                    mock.patch.object(duet.shutil, "which", return_value="claude"), \
+                    mock.patch.object(duet.time, "monotonic", side_effect=lambda: self.now):
+                self.info = self.root / f"launch-{index}.json"
+                self.assertEqual(self.cli("--agents", "claude,claude", "--timeout", "1", child=run), 1)
+                self.read_reports()
+                status = duet.build_run_status(str(self.run_dir))
+                self.assertEqual(status["finished_reason"], "timeout" if elapsed else "agent_error")
+                self.assertEqual(status["tool_denials"], count)
+                self.assertEqual(status["last_completed_turn"]["tool_denials"], count)
+                if elapsed:
+                    self.assertEqual(status["last_timeout"]["tool_denials"], count)
+                self.assertEqual(self.report["peer_calls"], 1)
+                self.assertIsNone(self.report["candidate"])
+
     def test_resumed_vote_requires_the_same_session_in_the_reply(self):
         def run(cmd, *, stdin, **kwargs):
             if cmd[:3] == ["codex", "mcp", "list"]:
