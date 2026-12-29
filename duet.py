@@ -10512,7 +10512,8 @@ def _map_normalized_turn_end(source: str, start: int, size: int, following: str)
 
 
 def _map_discussion_part(source: str, offset: int, entry: dict, role: str,
-                         following: Optional[str] = None) -> tuple[int, tuple[int, int], tuple[int, int]]:
+                         following: Optional[str] = None, normalized_end: Optional[int] = None
+                         ) -> tuple[int, tuple[int, int], tuple[int, int]]:
     who = entry["agent"]
     forced = entry.get("forced") is True
     feedback = (0, 0)
@@ -10532,6 +10533,11 @@ def _map_discussion_part(source: str, offset: int, entry: dict, role: str,
         raise _RunMapError("missing discussion turn boundary")
     start = offset + len(heading)
     end = _map_normalized_turn_end(source, start, size, following) if following else start + size
+    if normalized_end is not None:
+        end = normalized_end
+        if (not start <= end <= start + size or "\r" in source[start:end]
+                or size - (end - start) > source.count("\n", start, end)):
+            raise _RunMapError("invalid turn length before final revision notice")
     if not source.startswith("\n", end):
         raise _RunMapError("missing discussion turn ending")
     return end + 1, (start, end), feedback
@@ -10558,19 +10564,19 @@ def _map_discussion_refusal(source: str, offset: int, entry: dict, agents: dict)
     return len(source) == offset + len(refusal) and source.startswith(refusal, offset)
 
 
-def _map_discussion_tail(source: str, offset: int, state: dict, agents: dict) -> bool:
+_MAP_FINAL_REVISION_NOTICE = re.compile(
+    r"\n\[duet\] (?:candidate revision changed after approval\.|"
+    rf"could not confirm the final candidate revision\. Cause: [^\r\n]{{1,{ERROR_SUMMARY_MAX_CHARS}}})\n\Z"
+)
+
+
+def _map_discussion_tail(source: str, offset: int, state: dict, agents: dict,
+                         revision_notice: Optional[int]) -> bool:
+    if revision_notice is not None:
+        return offset == revision_notice
     if _MAP_WHITESPACE.match(source, offset):
         return True
-    reason = state.get("finished_reason")
-    if reason == FINISHED_REVISION_CHANGED:
-        changed = "\n[duet] candidate revision changed after approval.\n"
-        if len(source) == offset + len(changed) and source.startswith(changed, offset):
-            return True
-        unconfirmed = "\n[duet] could not confirm the final candidate revision. Cause: "
-        return (len(source) - offset <= len(unconfirmed) + ERROR_SUMMARY_MAX_CHARS + 1
-                and source.startswith(unconfirmed, offset)
-                and "\n## " not in source[offset:])
-    if reason == FINISHED_SETUP_ERROR:
+    if state.get("finished_reason") == FINISHED_SETUP_ERROR:
         last = state["history"][-1]
         if last.get("kind") == _RESUME_REFUSED_KIND:
             return _map_discussion_refusal(source, offset, last, agents)
@@ -10578,31 +10584,40 @@ def _map_discussion_tail(source: str, offset: int, state: dict, agents: dict) ->
 
 
 def _map_discussion_chain(source: str, offset: int, entries: list, agents: dict, state: dict,
-                          normalized_before: int) -> Optional[list]:
-    # Force appends normalize existing line endings without updating their recorded lengths.
-    modes = (-1, normalized_before) if normalized_before > 0 else (-1,)
-    for mode in modes:
+                          normalized_before: int, revision_notice: Optional[int]) -> Optional[list]:
+    # Force feedback and the final revision notice normalize earlier line endings.
+    modes = (False, True) if normalized_before > 0 or revision_notice is not None else (False,)
+    for normalize in modes:
         parts = []
         end = offset
         try:
             for index, entry in enumerate(entries):
                 following = None
-                if index < mode:
+                normalized_end = None
+                if normalize and index < normalized_before:
                     next_entry = entries[index + 1]
                     following = _map_discussion_heading(next_entry, agents[next_entry["agent"]][0])
+                if normalize and revision_notice is not None and index == len(entries) - 1:
+                    normalized_end = revision_notice - 1
                 end, message, feedback = _map_discussion_part(
-                    source, end, entry, agents[entry["agent"]][0], following)
+                    source, end, entry, agents[entry["agent"]][0], following, normalized_end)
                 parts.append((message, feedback))
         except _RunMapError:
             continue
-        if _map_discussion_tail(source, end, state, agents):
+        if _map_discussion_tail(source, end, state, agents, revision_notice):
             return parts
     return None
 
 
+_MAP_TRANSCRIPT_SECTION = re.compile(
+    r"^## (?:[^\n]+ \([^\n]*\) — [a-z_]+|human — force-feedback \(next: [^\n]+\))\n\n",
+    re.MULTILINE,
+)
+
+
 def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
                           ) -> Optional[tuple[tuple[int, int], list]]:
-    if not entries:
+    if not entries and (state.get("finished_reason") != FINISHED_FORCE_STOP or state["history"]):
         return (0, 0), []
     if not agents or not source:
         return None
@@ -10610,16 +10625,28 @@ def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
     seed = _map_transcript_heading(lead, agents[lead][0], "seed")
     if not source.startswith(seed):
         return None
+    seed_start = offset = len(seed)
+    if not entries:
+        if (not source.endswith("\n") or _MAP_TRANSCRIPT_SECTION.search(source, seed_start)
+                or _MAP_WHITESPACE.match(source, seed_start)):
+            return None
+        return (seed_start, len(source) - 1), []
     first = entries[0]
     header = _map_discussion_heading(first, agents[first["agent"]][0])
     normalized_before = max((i for i, t in enumerate(entries) if t.get("forced") is True), default=-1)
-    seed_start = offset = len(seed)
+    revision_notice = None
+    if state.get("finished_reason") == FINISHED_REVISION_CHANGED:
+        match = _MAP_FINAL_REVISION_NOTICE.search(source, max(0, len(source) - ERROR_SUMMARY_MAX_CHARS - 96))
+        if match is not None:
+            revision_notice = match.start()
+            normalized_before = len(entries) - 1
     task = state.get("task")
     if isinstance(task, str):
         for value in (task, _kickoff_output_brief(task, "Original kickoff command output")):
             if source.startswith(value + "\n" + header, offset):
                 seed_end = offset + len(value)
-                parts = _map_discussion_chain(source, seed_end + 1, entries, agents, state, normalized_before)
+                parts = _map_discussion_chain(source, seed_end + 1, entries, agents, state,
+                                              normalized_before, revision_notice)
                 return ((seed_start, seed_end), parts) if parts is not None else None
     found = None
     # Older seeds can come from kickoff or session extraction without a stored length.
@@ -10631,7 +10658,7 @@ def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
         offset = start + len(header)
         if start <= seed_start or source[start - 1] != "\n":
             continue
-        parts = _map_discussion_chain(source, start, entries, agents, state, normalized_before)
+        parts = _map_discussion_chain(source, start, entries, agents, state, normalized_before, revision_notice)
         if parts is not None:
             if found is not None:
                 return None
@@ -10642,7 +10669,7 @@ def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
 _MAP_TOPIC_LIMIT = 512
 _MAP_TOPIC_METADATA = re.compile(
     r"^(?:## .* — (?:agent|forced|seed)|\[duet[\] ]|Traceback \(|"
-    r"\s*(?:session_?id|thread_?id|previous run|transcript(?:_path)?|cwd|command|"
+    r"\s*(?:session[ _]?id|thread[ _]?id|previous run|transcript(?:_path)?|cwd|command|"
     r"stderr(?:_log(?:_path)?)?|verify_cmd|error|token|password|api_key)\s*:)",
     re.IGNORECASE | re.MULTILINE,
 )
@@ -10737,11 +10764,13 @@ def _map_measured_worktree_start(message: str, entry: dict) -> Optional[int]:
     if not isinstance(metrics, dict):
         return None
     handoff = _finding_turn(metrics.get("handoff_bytes"))
-    if not handoff:
+    if handoff is None:
         return None
     delivered = message.encode("utf-8")
-    if len(delivered) != metrics.get("delivered_output_bytes") or handoff > len(delivered):
+    if len(delivered) != _finding_turn(metrics.get("delivered_output_bytes")) or handoff > len(delivered):
         return None
+    if handoff == 0:
+        return len(message)
     tail = delivered[-handoff:].decode("utf-8", errors="replace")
     match = _MAP_WORKTREE_OR_FENCE.match(tail)
     if (match is not None and match["name"] is not None) or tail.startswith(_MAP_WORKTREE_FAILURE):
@@ -10750,13 +10779,25 @@ def _map_measured_worktree_start(message: str, entry: dict) -> Optional[int]:
 
 
 def _map_worktree_appendix(message: str, entry: dict, state: dict, after: int) -> Optional[int]:
+    slot = _finding_slot_map(state).get(entry["agent"])
+    owner = state.get("worktree_for")
+    if owner in ("lead", "partner") and slot is not None and slot != owner:
+        return None
+    if "worktree" in state and state["worktree"] is None:
+        return None
     at = _map_measured_worktree_start(message, entry)
-    if at is not None:
+    if at is not None and at >= after:
         return at
     path = _map_text(state.get("worktree"), 4096)
-    slot = _finding_slot_map(state).get(entry["agent"])
-    recorded = pathlib.Path(path) if path and slot == state.get("worktree_for", "partner") else None
+    recorded = pathlib.Path(path) if path else None
+    if recorded is None and state.get("duet_version"):
+        return None
     branch = _map_text(state.get("worktree_branch"), 4096)
+    return _map_worktree_footer(message, recorded, branch, after)
+
+
+def _map_worktree_footer(message: str, recorded: Optional[pathlib.Path], branch: str,
+                          after: int) -> Optional[int]:
     handoff = _worktree_handoff_block(recorded, branch) if recorded else ""
     diff = message.rfind("\n\n### diff\n")
     diffstat = message.rfind("\n\n### diffstat\n", 0, diff) if diff >= 0 else -1
@@ -10769,8 +10810,10 @@ def _map_worktree_appendix(message: str, entry: dict, state: dict, after: int) -
             continue
         if match.start() < after:
             continue
+        if recorded is not None and match["name"] != recorded.name:
+            continue
         end = match.end()
-        if handoff and match["name"] == recorded.name and message.startswith(handoff, end):
+        if handoff and message.startswith(handoff, end):
             return match.start()
         if not fence and end < diffstat and message.startswith("### git status\n", end):
             return match.start()
@@ -10830,24 +10873,79 @@ def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
     return _map_strip_revision_note(verified, entry, state)
 
 
+_MAP_LEGACY_PREVIEW_TEXT = (
+    "LGTM rationale: dry-run accepted the harness path and has no real agent output to review.\n<<<LGTM>>>"
+)
+_MAP_LEGACY_PREVIEW_BACKENDS = {"claude", "codex", "gemini", "copilot", "opencode"}
+
+
+def _map_legacy_preview_reply(message: str, agent: str, backend: str, chars: int, state: dict) -> bool:
+    fast = r"(?: fast)?" if backend == "codex" else ""
+    path = _map_text(state.get("worktree"), 4096)
+    worktree = "(?:" + re.escape(" wt=" + path) + ")?" if path else ""
+    reasoning = r"(?: reasoning=(?:" + "|".join(REASONING_LEVELS) + "))?"
+    opening = re.escape(f"[dry-run {backend}/{agent}") + fast + worktree + reasoning
+    closing = re.escape(f"] received {chars} chars\n" + _MAP_LEGACY_PREVIEW_TEXT)
+    return re.fullmatch(opening + closing, message) is not None
+
+
+def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agents: dict) -> bool:
+    if "dry_run" in state or state.get("duet_version") or not entries:
+        return False
+    sessions = {peer["name"]: peer.get("session_id") for peer in state["agents"]
+                if isinstance(peer, dict) and isinstance(peer.get("name"), str)}
+    for entry in entries:
+        who, session = entry["agent"], entry.get("session_id")
+        if (agents[who][1] not in _MAP_LEGACY_PREVIEW_BACKENDS or not isinstance(session, str)
+                or not session or session != sessions.get(who)
+                or any(entry.get(key) is not None for key in ("finished_reason", "approval_revision", "verify"))):
+            return False
+    if source is None:
+        return not state.get("continue_from") and all(
+            re.fullmatch(re.escape(f"dry-{agents[entry['agent']][1]}-{entry['agent']}-")
+                         + r"[0-9]{10}", entry["session_id"]) is not None for entry in entries
+        )
+    if _MAP_LEGACY_PREVIEW_TEXT not in source:
+        return False
+    try:
+        transcript = _map_discussion_parts(source, entries, agents, state)
+    except _AmbiguousMapBoundary:
+        return False
+    if transcript is None:
+        return False
+    (start, end), parts = transcript
+    chars = end - start
+    for entry, (message, feedback) in zip(entries, parts):
+        body = source[slice(*message)]
+        worktree = _map_worktree_appendix(body, entry, state, 0)
+        if entry.get("forced") is True:
+            chars += feedback[1] - feedback[0] + len("\n\n---\n#### human force-feedback\n\n")
+        who = entry["agent"]
+        if not _map_legacy_preview_reply(body[:worktree], who, agents[who][1], chars, state):
+            return False
+        chars = entry["len_chars"]
+    return True
+
+
 def _map_finding_events(data: dict, state: dict, turns: list) -> None:
     report = build_finding_report(state)
     slots = _finding_slot_map(state)
     current = {(slots.get(t["who"]), t["n"]): t for t in turns if t["action"] != "error"}
-    baseline = {}
+    baseline = []
     for event in report["events"]:
         slot, n = event["slot"], event["turn"]
+        item = {key: event[key] for key in ("id", "claim", "disposition", "objection", "evidence")}
         if event["inherited"]:
-            turn = baseline.setdefault((slot, n), {
+            baseline.append({
                 "n": n, "who": slot, "backend": "", "action": "assess", "inherited": True,
+                "items": [item],
             })
-        else:
-            turn = current.get((slot, n))
+            continue
+        turn = current.get((slot, n))
         if turn is not None:
             turn["action"] = "assess"
-            turn.setdefault("items", []).append({key: event[key] for key in
-                                                ("id", "claim", "disposition", "objection", "evidence")})
-    data["baseline"] = list(baseline.values())
+            turn.setdefault("items", []).append(item)
+    data["baseline"] = baseline
     if report["available"] or report["enabled"]:
         data["type"] = "review"
     data["partial"] |= report["truncated"]
@@ -11070,14 +11168,16 @@ def _read_run_map(run_dir: pathlib.Path) -> dict:
         debate = state.get("mode") == "debate"
         report = _read_map_artifact(fd, "decision.json", optional=True) if debate else None
     reason = _map_reason(state.get("finished_reason"), default="incomplete")
-    simulated = state.get("dry_run") is True or reason == "dry_run"
-    data = {"id": _map_text(run_dir.name, 255), "type": "discussion",
-            "task": _map_text(state.get("task"), TASK_MAX_CHARS),
-            "reason": reason, "status": "simulated" if simulated else reason,
-            "pair": "unknown", "audit": "unknown", "open": {}, "baseline": [], "turns": [],
-            "partial": reason == "incomplete" or source is None}
     agents = _map_agents(state)
     entries = _map_history(state, agents, debate)
+    simulated = state.get("dry_run") is True or reason == "dry_run"
+    if not simulated and not debate:
+        simulated = _map_legacy_preview(state, source, entries, agents)
+    data = {"id": _map_text(run_dir.name, 255), "type": "discussion",
+            "task": _map_text(state.get("task"), TASK_MAX_CHARS),
+            "reason": "dry_run" if simulated else reason, "status": "simulated" if simulated else reason,
+            "pair": "unknown", "audit": "unknown", "open": {}, "baseline": [], "turns": [],
+            "partial": reason == "incomplete" or source is None}
     if debate:
         decision = _parse_map_record(report, "decision.json") if report is not None else None
         _map_debate(data, state, entries, agents, source, decision)
