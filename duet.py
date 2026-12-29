@@ -10481,8 +10481,38 @@ def _map_feedback_heading(who: str) -> str:
     return f"\n## human — force-feedback (next: {who})\n\n"
 
 
-def _map_discussion_part(source: str, offset: int, entry: dict, role: str
-                         ) -> tuple[int, tuple[int, int], tuple[int, int]]:
+def _map_discussion_heading(entry: dict, role: str) -> str:
+    who = entry["agent"]
+    if entry.get("forced") is True:
+        return _map_feedback_heading(who)
+    return _map_transcript_heading(who, role, "agent")
+
+
+class _AmbiguousMapBoundary(ValueError):
+    pass
+
+
+def _map_normalized_turn_end(source: str, start: int, size: int, following: str) -> int:
+    boundary = "\n" + following
+    limit = start + size + len(boundary)
+    scan = start + (size + 1) // 2
+    last, line_breaks = start, 0
+    while True:
+        end = source.find(boundary, scan, limit)
+        if end < 0:
+            raise _RunMapError("missing normalized discussion turn ending")
+        line_breaks += source.count("\n", last, end)
+        if size - (end - start) <= line_breaks:
+            if "\r" in source[start:end]:
+                raise _RunMapError("discussion turn still has unnormalized line endings")
+            if source.find(boundary, end + 1, limit) >= 0:
+                raise _AmbiguousMapBoundary
+            return end
+        last, scan = end, end + 1
+
+
+def _map_discussion_part(source: str, offset: int, entry: dict, role: str,
+                         following: Optional[str] = None) -> tuple[int, tuple[int, int], tuple[int, int]]:
     who = entry["agent"]
     forced = entry.get("forced") is True
     feedback = (0, 0)
@@ -10501,7 +10531,7 @@ def _map_discussion_part(source: str, offset: int, entry: dict, role: str
     if size is None or not source.startswith(heading, offset):
         raise _RunMapError("missing discussion turn boundary")
     start = offset + len(heading)
-    end = start + size
+    end = _map_normalized_turn_end(source, start, size, following) if following else start + size
     if not source.startswith("\n", end):
         raise _RunMapError("missing discussion turn ending")
     return end + 1, (start, end), feedback
@@ -10547,22 +10577,33 @@ def _map_discussion_tail(source: str, offset: int, state: dict, agents: dict) ->
     return False
 
 
-def _map_discussion_chain(source: str, offset: int, entries: list, agents: dict, state: dict
-                          ) -> Optional[list]:
-    parts = []
-    try:
-        for entry in entries:
-            offset, message, feedback = _map_discussion_part(source, offset, entry, agents[entry["agent"]][0])
-            parts.append((message, feedback))
-    except _RunMapError:
-        return None
-    return parts if _map_discussion_tail(source, offset, state, agents) else None
+def _map_discussion_chain(source: str, offset: int, entries: list, agents: dict, state: dict,
+                          normalized_before: int) -> Optional[list]:
+    # Force appends normalize existing line endings without updating their recorded lengths.
+    modes = (-1, normalized_before) if normalized_before > 0 else (-1,)
+    for mode in modes:
+        parts = []
+        end = offset
+        try:
+            for index, entry in enumerate(entries):
+                following = None
+                if index < mode:
+                    next_entry = entries[index + 1]
+                    following = _map_discussion_heading(next_entry, agents[next_entry["agent"]][0])
+                end, message, feedback = _map_discussion_part(
+                    source, end, entry, agents[entry["agent"]][0], following)
+                parts.append((message, feedback))
+        except _RunMapError:
+            continue
+        if _map_discussion_tail(source, end, state, agents):
+            return parts
+    return None
 
 
 def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
-                          ) -> Optional[list]:
+                          ) -> Optional[tuple[tuple[int, int], list]]:
     if not entries:
-        return []
+        return (0, 0), []
     if not agents or not source:
         return None
     lead = next(iter(agents))
@@ -10570,15 +10611,16 @@ def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
     if not source.startswith(seed):
         return None
     first = entries[0]
-    who = first["agent"]
-    header = (_map_feedback_heading(who) if first.get("forced") is True
-              else _map_transcript_heading(who, agents[who][0], "agent"))
-    offset = len(seed)
+    header = _map_discussion_heading(first, agents[first["agent"]][0])
+    normalized_before = max((i for i, t in enumerate(entries) if t.get("forced") is True), default=-1)
+    seed_start = offset = len(seed)
     task = state.get("task")
     if isinstance(task, str):
         for value in (task, _kickoff_output_brief(task, "Original kickoff command output")):
             if source.startswith(value + "\n" + header, offset):
-                return _map_discussion_chain(source, offset + len(value) + 1, entries, agents, state)
+                seed_end = offset + len(value)
+                parts = _map_discussion_chain(source, seed_end + 1, entries, agents, state, normalized_before)
+                return ((seed_start, seed_end), parts) if parts is not None else None
     found = None
     # Older seeds can come from kickoff or session extraction without a stored length.
     # Require a unique chain of recorded turn lengths through the end of the transcript.
@@ -10587,23 +10629,205 @@ def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
         if start < 0:
             return found
         offset = start + len(header)
-        parts = _map_discussion_chain(source, start, entries, agents, state)
+        if start <= seed_start or source[start - 1] != "\n":
+            continue
+        parts = _map_discussion_chain(source, start, entries, agents, state, normalized_before)
         if parts is not None:
             if found is not None:
                 return None
-            found = parts
+            found = (seed_start, start - 1), parts
     return None
 
 
-_MAP_REPLY_APPENDIX = re.compile(
-    r"\n\n(?:\[duet verify (?:passed|failed)\]|\[duet\] (?:convergence proposal ignored:|"
-    r"note:|git diff failed:)|---\n#### worktree changes \()"
+_MAP_TOPIC_LIMIT = 512
+_MAP_TOPIC_METADATA = re.compile(
+    r"^(?:## .* — (?:agent|forced|seed)|\[duet[\] ]|Traceback \(|"
+    r"\s*(?:session_?id|thread_?id|previous run|transcript(?:_path)?|cwd|command|"
+    r"stderr(?:_log(?:_path)?)?|verify_cmd|error|token|password|api_key)\s*:)",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 
-def _map_discussion_message(message: str) -> str:
-    appendix = _MAP_REPLY_APPENDIX.search(message)
-    return (message[:appendix.start()] if appendix else message).rstrip()
+def _map_opening_topic(source: str, bounds: tuple[int, int], state: dict) -> str:
+    metrics = state.get("metrics")
+    if state.get("continue_from") or (isinstance(metrics, dict) and metrics.get("seed_entry")):
+        return ""
+    start, end = bounds
+    limit = min(end, start + _MAP_TOPIC_LIMIT)
+    opening = source[start:limit].strip()
+    if (opening.startswith(("{", "[{", "```json", "Continue the previous duet run ",
+                            "Use the kickoff command output as task data."))
+            or _MAP_TOPIC_METADATA.search(opening)):
+        return ""
+    for entry in (*state["agents"], *state["history"]):
+        if isinstance(entry, dict):
+            session = entry.get("session_id")
+            if isinstance(session, str) and len(session) >= 8 and session in opening:
+                return ""
+    return opening.rstrip() + " …" if opening and limit < end else opening
+
+
+_MAP_VERIFY_END = re.compile(r"\n\[/duet verify (passed|failed)\]\Z")
+_MAP_WORKTREE_MARKER = r"\n\n---\n#### worktree changes \((?P<name>[^\n]*)\)\n"
+_MAP_WORKTREE_FAILURE = "\n\n[duet] git diff failed: "
+_MAP_FENCE_MARKER = r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)"
+_MAP_FENCE = re.compile(_MAP_FENCE_MARKER, re.MULTILINE)
+_MAP_WORKTREE_OR_FENCE = re.compile(_MAP_FENCE_MARKER + "|" + _MAP_WORKTREE_MARKER, re.MULTILINE)
+
+
+def _map_next_fence(fence: str, marker: re.Match) -> str:
+    if not fence:
+        return marker["fence"]
+    if marker["fence"].startswith(fence) and not marker["info"].strip():
+        return ""
+    return fence
+
+
+def _map_inside_fence(message: str, end: int) -> bool:
+    fence = ""
+    for marker in _MAP_FENCE.finditer(message, 0, end):
+        fence = _map_next_fence(fence, marker)
+    return bool(fence)
+
+
+def _map_legacy_verify_footer(message: str) -> Optional[int]:
+    closing = _MAP_VERIFY_END.search(message)
+    if closing is None:
+        return None
+    boundary = closing.start()
+    for field in ("log", "exit_code", "cwd"):
+        boundary = message.rfind(f"\n{field}: ", 0, boundary)
+        if boundary < 0:
+            return None
+    header = f"\n\n[duet verify {closing[1]}]\ncommand: "
+    start = message.rfind(header, 0, boundary)
+    if start < 0 or _map_inside_fence(message, start):
+        return None
+    return start
+
+
+def _map_strip_saved_suffix(message: str, suffix: str) -> str:
+    normalized = suffix.replace("\r\n", "\n").replace("\r", "\n")
+    for candidate in (suffix, normalized):
+        if candidate and message.endswith(candidate):
+            return message[:-len(candidate)].rstrip()
+    return message
+
+
+def _map_recorded_verify(verify: object) -> str:
+    if not isinstance(verify, dict) or type(verify.get("ok")) is not bool:
+        return ""
+    fields = ("command", "cwd", "log_path")
+    if not all(isinstance(verify.get(key), str) for key in fields):
+        return ""
+    exit_code, error = verify.get("exit_code"), verify.get("error")
+    stdout, stderr = verify.get("stdout_tail", ""), verify.get("stderr_tail", "")
+    if not isinstance(stdout, str) or not isinstance(stderr, str):
+        return ""
+    result = VerifyResult(verify["ok"], verify["command"], pathlib.Path(verify["cwd"]),
+                          exit_code if type(exit_code) is int else None, stdout, stderr,
+                          pathlib.Path(verify["log_path"]), verify.get("timed_out") is True,
+                          error if isinstance(error, str) else None)
+    block = format_verify_success_block if result.ok else format_verify_failure_block
+    return "\n\n" + block(result)
+
+
+def _map_measured_worktree_start(message: str, entry: dict) -> Optional[int]:
+    metrics = entry.get("metrics")
+    if not isinstance(metrics, dict):
+        return None
+    handoff = _finding_turn(metrics.get("handoff_bytes"))
+    if not handoff:
+        return None
+    delivered = message.encode("utf-8")
+    if len(delivered) != metrics.get("delivered_output_bytes") or handoff > len(delivered):
+        return None
+    tail = delivered[-handoff:].decode("utf-8", errors="replace")
+    match = _MAP_WORKTREE_OR_FENCE.match(tail)
+    if (match is not None and match["name"] is not None) or tail.startswith(_MAP_WORKTREE_FAILURE):
+        return len(message) - len(tail)
+    return None
+
+
+def _map_worktree_appendix(message: str, entry: dict, state: dict, after: int) -> Optional[int]:
+    at = _map_measured_worktree_start(message, entry)
+    if at is not None:
+        return at
+    path = _map_text(state.get("worktree"), 4096)
+    slot = _finding_slot_map(state).get(entry["agent"])
+    recorded = pathlib.Path(path) if path and slot == state.get("worktree_for", "partner") else None
+    branch = _map_text(state.get("worktree_branch"), 4096)
+    handoff = _worktree_handoff_block(recorded, branch) if recorded else ""
+    diff = message.rfind("\n\n### diff\n")
+    diffstat = message.rfind("\n\n### diffstat\n", 0, diff) if diff >= 0 else -1
+    trimmed_end = len(message.rstrip())
+    timeout = "[duet] git diff timed out"
+    fence = ""
+    for match in _MAP_WORKTREE_OR_FENCE.finditer(message):
+        if match["fence"] is not None:
+            fence = _map_next_fence(fence, match)
+            continue
+        if match.start() < after:
+            continue
+        end = match.end()
+        if handoff and match["name"] == recorded.name and message.startswith(handoff, end):
+            return match.start()
+        if not fence and end < diffstat and message.startswith("### git status\n", end):
+            return match.start()
+        if not fence and trimmed_end - end == len(timeout) and message.startswith(timeout, end):
+            return match.start()
+    if recorded:
+        at = message.rfind(_MAP_WORKTREE_FAILURE, after)
+        if at >= 0:
+            return at
+    return None
+
+
+def _map_strip_revision_note(message: str, entry: dict, state: dict) -> str:
+    separator = "\n\n[duet] convergence proposal ignored: "
+    at = message.rfind(separator)
+    if at < 0 or entry.get("approval_revision") is not None:
+        return message
+    note = message[at + len(separator):]
+    original = message[:at]
+    bounded_cause = (
+        note.startswith(("unable to hash the candidate revision. Cause: ",
+                         "could not confirm the candidate revision after verification. Cause: "))
+        and len(note) <= 100 + ERROR_SUMMARY_MAX_CHARS
+        and "\n[/duet verify " not in note
+    )
+    changed = (note.startswith("the verification command changed the candidate: ")
+               and note.endswith("Outside Git, write them outside the candidate."))
+    sentinel = _map_text(state.get("sentinel"), TASK_MAX_CHARS) or DEFAULT_SENTINEL
+    if (bounded_cause or changed) and convergence_proposed(original, sentinel):
+        return original.rstrip()
+    return message
+
+
+def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
+    block = _map_recorded_verify(entry.get("verify"))
+    normalized = block.replace("\r\n", "\n").replace("\r", "\n")
+    after = 0
+    if block:
+        for footer in (block, normalized):
+            at = message.rfind(footer)
+            if at >= 0:
+                after = at + len(footer)
+                break
+    worktree = _map_worktree_appendix(message, entry, state, after)
+    if worktree is not None:
+        message = message[:worktree]
+    message = message.rstrip()
+    denial = format_tool_denial_note(entry["agent"], entry.get("tool_denials"))
+    if denial:
+        message = _map_strip_saved_suffix(message, "\n\n" + denial)
+    message = _map_strip_revision_note(message, entry, state)
+    verified = _map_strip_saved_suffix(message, block)
+    if verified == message and (entry.get("verify") is not None or not state.get("duet_version")):
+        legacy = _map_legacy_verify_footer(message)
+        if legacy is not None:
+            verified = message[:legacy].rstrip()
+    return _map_strip_revision_note(verified, entry, state)
 
 
 def _map_finding_events(data: dict, state: dict, turns: list) -> None:
@@ -10634,12 +10858,18 @@ def _map_discussion(data: dict, state: dict, entries: list, agents: dict, source
         data["type"] = "review"
     if data["status"] == "simulated":
         return
-    parts = _map_discussion_parts(source, entries, agents, state)
-    data["partial"] |= parts is None
+    try:
+        transcript = _map_discussion_parts(source, entries, agents, state)
+    except _AmbiguousMapBoundary:
+        transcript = None
+    data["partial"] |= transcript is None
+    seed, parts = transcript or ((0, 0), [])
+    if state.get("task") in (None, ""):
+        data["task"] = _map_opening_topic(source, seed, state)
     turns = [_map_turn(entry, agents) for entry in entries]
-    for turn, (message, feedback) in zip(turns, parts or []):
+    for turn, entry, (message, feedback) in zip(turns, entries, parts):
         if turn["action"] == "unknown":
-            turn.update(action="message", message=_map_discussion_message(source[slice(*message)]))
+            turn.update(action="message", message=_map_discussion_message(source[slice(*message)], entry, state))
         if feedback[0] != feedback[1]:
             turn["feedback"] = source[slice(*feedback)]
     _map_finding_events(data, state, turns)
@@ -11855,6 +12085,37 @@ main { margin-left: var(--side); padding: 0 var(--gutter) 24px; max-width: 1840p
   padding: clamp(17px, 2.4vw, 34px); background: radial-gradient(#c9dcd4 1px, transparent 1px) var(--board);
   background-size: 17px 17px }
 #links { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+#graph.finding-map { grid-template-columns: minmax(78px, .19fr) minmax(0, 1fr);
+  min-height: 0; gap: clamp(20px, 3.8vw, 56px); padding: 18px 22px }
+#finding-root { position: relative; justify-content: center; padding: 10px 8px; border-radius: 12px;
+  background: var(--ink); color: white; text-align: center; font-weight: 650; font-size: 13px }
+#finding-root .icon { width: 19px; height: 19px }
+#finding-lanes { display: grid; gap: 7px; min-width: 0 }
+.finding-lane { display: grid; grid-template-columns: minmax(115px, 1fr) minmax(0, 1.3fr);
+  align-items: center; gap: 10px }
+.finding-branch { position: relative; min-height: 43px; padding: 6px 9px; border-radius: 9px;
+  border: 1px solid var(--edge, var(--line)); background: white; font-size: 12px }
+.finding-branch strong { color: var(--tone, var(--ink)); padding-inline-end: 6px }
+.finding-branch[aria-pressed="true"], .finding-branch:hover { background: var(--wash, var(--pale)) }
+.finding-track { display: grid; grid-template-columns: repeat(var(--markers), minmax(0, 1fr));
+  align-items: center; gap: 6px; min-width: 0 }
+.finding-point, .finding-gap { display: flex; justify-content: center; align-items: center;
+  min-width: 0; gap: 4px; min-height: 34px; font: 11px var(--mono) }
+.finding-point { position: relative; border: 1px solid var(--edge, var(--line)); border-radius: 18px;
+  color: var(--tone, var(--ink)); background: var(--wash, white); padding: 3px }
+.finding-point[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--tone, var(--teal)) }
+.finding-point[data-linked]::before { content: ""; position: absolute; inset: 50% 100% auto auto;
+  width: 7px; border-top: 2px solid var(--link, var(--line)) }
+.finding-point[data-edited]::after { content: ""; position: absolute; top: -3px; right: 3px;
+  width: 7px; height: 7px; background: white; border: 1px solid var(--ink); transform: rotate(45deg) }
+.finding-point[data-inherited] { border-style: dashed }
+.finding-gap { color: var(--muted) }
+#finding-map-controls { padding: 8px 13px; border-top: 1px solid var(--line) }
+#finding-legend { font-size: 12px; gap: 5px 12px }
+#finding-legend .icon-label { color: var(--tone, var(--muted)) }
+.assessment-meta { margin: 4px 0 }
+.assessment-meta .badge { padding: 3px 8px }
+.assessment-reason h3:not(:first-child) { margin-top: 8px }
 .stack { display: grid; gap: 23px; align-content: center }
 .node { position: relative; padding: 13px; border: 1px solid var(--edge, var(--line));
   border-radius: 14px; background: #fff; box-shadow: 0 2px 6px #18352e12; min-height: 98px }
@@ -11936,6 +12197,14 @@ mark.added { background: #c5ebdc; color: #075548; font-weight: 650 }
   #views button { font-size: 13px; gap: 4px }
   #views .icon { width: 13px; height: 13px }
   #graph { display: flex; flex-direction: column; align-items: stretch; min-height: 0; gap: 24px }
+  #graph.finding-map { display: grid; grid-template-columns: 31px minmax(0, 1fr);
+    align-items: center; gap: 13px; padding: 12px 9px }
+  #finding-root { padding: 8px 5px }
+  #finding-root span { display: none }
+  .finding-lane { grid-template-columns: minmax(0, 1fr); gap: 3px }
+  .finding-branch { min-height: 30px; padding-block: 4px }
+  .finding-point, .finding-gap { min-height: 30px; gap: 2px }
+  .finding-point .icon { width: 13px; height: 13px }
   .stack { gap: 10px }
   .node { min-height: 76px }
   .node strong { font-size: 14px }
@@ -12006,12 +12275,20 @@ mark.added { background: #c5ebdc; color: #075548; font-weight: 650 }
     </div>
     <div id="board">
       <div id="graph"></div>
+      <div id="finding-map-controls" class="row between" hidden>
+        <div id="finding-legend" class="row"></div>
+        <div id="finding-pages" class="row">
+          <button type="button" class="btn" id="finding-prev" aria-describedby="finding-page">‹</button>
+          <span id="finding-page" class="mono" role="status"></span>
+          <button type="button" class="btn" id="finding-next" aria-describedby="finding-page">›</button>
+        </div>
+      </div>
       <div id="toolbar" class="row between">
         <button type="button" class="btn" id="play"></button>
         <div id="steps" class="row"></div>
         <div class="row">
           <button type="button" class="btn" id="prev">‹</button>
-          <span id="position" class="mono" role="status" aria-atomic="true"></span>
+          <span id="position" class="mono" tabindex="-1" role="status" aria-atomic="true"></span>
           <button type="button" class="btn" id="next">›</button>
         </div>
       </div>
@@ -12085,10 +12362,18 @@ const labels = {
   noCurrentAssessments: 'This finding has assessments from an earlier run.|Bu bulgunun önceki kayıttan değerlendirmeleri var.',
   noText: 'No text was available for this turn.|Bu tur için metin yok.',
   noChanges: 'No comparable proposals or recorded findings.|Karşılaştırılacak öneri veya kayıtlı bulgu yok.',
+  replyComparisons: 'Recorded replies|Kayıtlı yanıtlar',
   adjacentReplies: 'Compare replies from consecutive recorded turns.|Ardışık kayıtlı turlardaki yanıtları karşılaştır.',
   noAdjacentReplies: 'No consecutive turns have recorded replies.|Ardışık turlarda kayıtlı yanıt yok.',
   findingHistory: 'Finding history|Bulgu geçmişi', earlier: 'Earlier run|Önceki kayıt',
-  followFinding: 'Follow a finding|Bulgu izle', allTurns: 'All turns|Tüm turlar',
+  followFinding: 'Follow a finding|Bulgu izle', allFindings: 'All findings|Tüm bulgular',
+  findings: 'Recorded findings|Kayıtlı bulgular',
+  noAssessment: 'No assessment recorded for this turn.|Bu turda değerlendirme kaydı yok.',
+  noContext: 'No objection or evidence recorded in this assessment.|Bu değerlendirmede itiraz veya kanıt kaydı yok.',
+  statusChanged: 'Assessment status changed|Değerlendirme durumu değişti',
+  wordingChanged: 'Claim wording changed|İddia metni değişti',
+  earlierSymbol: 'Earlier assessment|Önceki değerlendirme',
+  gap: 'No assessment|Değerlendirme yok', context: 'Objection and evidence|İtiraz ve kanıt',
   earlierCount: 'Earlier assessments|Önceki değerlendirmeler',
   assessments: 'assessments|değerlendirme', oneAssessment: 'assessment|değerlendirme',
   versionChanges: 'What changed in version {v}|{v}. sürümde ne değişti?',
@@ -12140,11 +12425,14 @@ let view = 'map';
 let selected = Math.max(0, turns.findIndex(turn => turn.action === 'revise'));
 let selectedPart = '';
 let findingId = '';
+let findingPage = 0;
+let earlierSelection = null;
 let timer = 0;
 let page = 0;
 const allIndices = turns.map((_, index) => index);
 let matches = allIndices;
 const pageSize = 12;
+const findingsPerPage = 5;
 
 function label(key) {
   if (!Object.prototype.hasOwnProperty.call(labels, key)) return String(key || '');
@@ -12232,6 +12520,7 @@ function assessmentCount(count) {
 
 const priorProposals = new Map();
 const findings = new Map();
+const assessments = [];
 const objections = new Map();
 const proposals = [];
 for (const [index, turn] of turns.entries()) {
@@ -12250,9 +12539,40 @@ for (const [sequence, inherited] of [[run.baseline, true], [turns, false]]) {
   for (const [index, turn] of sequence.entries()) {
     for (const item of turn.items || []) {
       if (!findings.has(item.id)) findings.set(item.id, []);
-      findings.get(item.id).push({ turn, item, inherited, index });
+      const history = findings.get(item.id);
+      const assessment = { turn, item, inherited, index, previous: history[history.length - 1] };
+      history.push(assessment);
+      assessments.push(assessment);
     }
   }
+}
+
+const findingIds = Array.from(findings.keys());
+const hasEarlierFindings = assessments.some(entry => entry.inherited);
+
+function statusChanged(entry) {
+  return entry.previous && entry.previous.item.disposition !== entry.item.disposition;
+}
+
+function wordingChanged(entry) {
+  return entry.previous && entry.previous.item.claim !== entry.item.claim;
+}
+
+function firstFindingChange(entries) {
+  const current = entries.filter(entry => !entry.inherited);
+  const recorded = current.length ? current : entries;
+  return recorded.find(statusChanged) || recorded.find(wordingChanged) || recorded[0];
+}
+
+function selectedAssessment() {
+  return earlierSelection || findings.get(selectedPart)?.find(entry => !entry.inherited && entry.index === selected);
+}
+
+function chooseFinding(entry) {
+  selectedPart = entry.item.id;
+  earlierSelection = entry.inherited ? entry : null;
+  if (!entry.inherited) selected = entry.index;
+  findingPage = Math.floor(findingIds.indexOf(selectedPart) / findingsPerPage);
 }
 
 function activeIndices() {
@@ -12260,12 +12580,122 @@ function activeIndices() {
   return findings.get(findingId).filter(entry => !entry.inherited).map(entry => entry.index);
 }
 
+function pickFinding(entry) {
+  stop();
+  chooseFinding(entry);
+  renderMap();
+  focusMapSelection();
+}
+
+function assessmentReference(entry) {
+  return join(entry.inherited && label('earlier'), atTurn(entry.turn), agent(entry.turn));
+}
+
+function findingPoint(entry, linked) {
+  const { item, turn, inherited } = entry;
+  const text = `${inherited ? '↶ ' : ''}${pad(turn.n)}`;
+  const control = withTone(button(text, 'finding-point', () => pickFinding(entry)), item.disposition);
+  const description = join(item.id, assessmentReference(entry), label(item.disposition),
+    wordingChanged(entry) && label('wordingChanged'));
+  control.setAttribute('aria-label', description);
+  control.setAttribute('aria-pressed', String(entry === selectedAssessment()));
+  control.title = description;
+  control.prepend(icon(branchIcons.get(item.disposition)));
+  if (inherited) control.dataset.inherited = '';
+  if (linked) control.dataset.linked = '';
+  if (wordingChanged(entry)) control.dataset.edited = '';
+  if (timer && !inherited && entry.index > selected) control.disabled = true;
+  return control;
+}
+
+function findingGap(turn) {
+  const node = element('span', 'finding-gap', '–');
+  node.title = join(turn ? atTurn(turn) : label('earlier'), label('gap'));
+  node.setAttribute('aria-label', node.title);
+  return node;
+}
+
+function findingLane(id, indices, hasEarlier) {
+  const lane = element('div', 'finding-lane');
+  const history = findings.get(id);
+  const current = new Map(history.filter(entry => !entry.inherited).map(entry => [entry.index, entry]));
+  const earlier = history.filter(entry => entry.inherited);
+  const picked = id === selectedPart;
+  const entry = picked && selectedAssessment() || current.get(selected) || firstFindingChange(history);
+  const control = withTone(button('', 'finding-branch', () => pickFinding(entry)), entry.item.disposition);
+  control.setAttribute('aria-pressed', String(picked));
+  const description = join(id, assessmentReference(entry), label(entry.item.disposition), entry.item.claim);
+  control.setAttribute('aria-label', description);
+  control.title = description;
+  control.append(element('strong', '', id), excerpt(entry.item.claim, narrow.matches ? 50 : 72));
+  const track = element('div', 'finding-track');
+  track.style.setProperty('--markers', String(indices.length + Number(hasEarlier)));
+  if (hasEarlier) {
+    const record = picked && earlierSelection || earlier[earlier.length - 1];
+    track.append(record ? findingPoint(record, false) : findingGap());
+  }
+  for (const [position, index] of indices.entries()) {
+    const entry = current.get(index);
+    const previous = current.get(indices[position - 1]);
+    const linked = previous && entry && entry.turn.n === previous.turn.n + 1;
+    track.append(entry ? findingPoint(entry, linked) : findingGap(turns[index]));
+  }
+  lane.append(control, track);
+  return lane;
+}
+
+function findingMapControls() {
+  const legend = ['supported', 'refuted', 'unresolved'].map(status => {
+    const item = withTone(element('span', 'icon-label', label(status)), status);
+    item.prepend(icon(branchIcons.get(status)));
+    return item;
+  });
+  legend.push(element('span', '', `◇ ${label('wordingChanged')}`),
+    element('span', '', `– ${label('gap')}`));
+  if (hasEarlierFindings) {
+    legend.push(element('span', '', `↶ ${label('earlierSymbol')}`));
+  }
+  $('finding-legend').replaceChildren(...legend);
+  const start = findingPage * findingsPerPage;
+  const end = Math.min(start + findingsPerPage, findingIds.length);
+  $('finding-pages').hidden = findingIds.length <= findingsPerPage;
+  $('finding-page').textContent = `${start + 1}–${end} / ${findingIds.length}`;
+  $('finding-prev').disabled = start === 0;
+  $('finding-next').disabled = end === findingIds.length;
+  $('finding-prev').setAttribute('aria-label', label('previousPage'));
+  $('finding-next').setAttribute('aria-label', label('nextPage'));
+}
+
+function findingGraph(graph) {
+  const lines = svg('svg');
+  lines.id = 'links';
+  lines.setAttribute('aria-hidden', 'true');
+  const root = element('div', 'row');
+  root.id = 'finding-root';
+  const title = `${label('findings')} · ${findingIds.length}`;
+  root.setAttribute('role', 'img');
+  root.setAttribute('aria-label', title);
+  root.append(icon('map'), element('span', '', title));
+  const lanes = element('div');
+  lanes.id = 'finding-lanes';
+  const firstTurn = Math.max(0, Math.min(selected - 2, turns.length - 4));
+  const indices = allIndices.slice(firstTurn, firstTurn + 4);
+  const firstFinding = findingPage * findingsPerPage;
+  for (const id of findingIds.slice(firstFinding, firstFinding + findingsPerPage)) {
+    lanes.append(findingLane(id, indices, hasEarlierFindings));
+  }
+  graph.replaceChildren(lines, root, lanes);
+  $('toolbar').hidden = !turns.length;
+  findingMapControls();
+  draw();
+}
+
 function branchNodes(turn, index) {
   if (turn.items?.length) {
     const item = turn.items.find(entry => entry.id === findingId);
     if (item) return [{
       index, part: item.id, name: label(item.disposition), tone: item.disposition,
-      title: item.claim, meta: agent(turn),
+      title: item.claim, meta: join(atTurn(turn), agent(turn)),
     }];
     return [{
       index, part: '', name: action(turn), tone: turn.action,
@@ -12357,6 +12787,12 @@ function draw() {
   const lines = $('links');
   if (!lines || view !== 'map') return;
   const bounds = $('graph').getBoundingClientRect();
+  const root = $('finding-root');
+  if (root) {
+    const branches = Array.from($('finding-lanes').querySelectorAll('.finding-branch'));
+    lines.replaceChildren(...branches.map(control => curve({ control: root }, { control }, bounds, false)));
+    return;
+  }
   const vertical = narrow.matches;
   const paths = [];
   for (const [index, group] of displayed.entries()) {
@@ -12366,7 +12802,9 @@ function draw() {
         paths.push(curve(group[branch - 1], node, bounds, true));
       } else {
         const linked = previous.filter(other => other.part && other.part === node.part);
-        const origins = linked.length ? linked : previous.length === 1 || group.length === 1 ? previous : [];
+        const origins = findingId
+          ? linked.filter(other => turns[other.index].n + 1 === turns[node.index].n)
+          : linked.length ? linked : previous.length === 1 || group.length === 1 ? previous : [];
         paths.push(...origins.map(other => curve(other, node, bounds, vertical)));
       }
     }
@@ -12376,6 +12814,13 @@ function draw() {
 
 function renderGraph() {
   const graph = $('graph');
+  const overview = findings.size > 0 && !findingId;
+  graph.classList.toggle('finding-map', overview);
+  $('finding-map-controls').hidden = !overview;
+  if (overview) {
+    findingGraph(graph);
+    return;
+  }
   const groups = mapGroups();
   $('toolbar').hidden = !groups.length;
   if (!groups.length) {
@@ -12417,7 +12862,7 @@ function toolbar() {
   const start = Math.max(0, Math.min(position - 3, indices.length - 7));
   $('steps').replaceChildren(...indices.slice(start, start + 7).map(index => {
     const turn = turns[index];
-    const control = button('', 'step', () => select(index, findingId, true));
+    const control = button('', 'step', () => select(index, findings.has(selectedPart) ? selectedPart : '', true));
     control.setAttribute('aria-label', join(atTurn(turn), action(turn)));
     control.setAttribute('aria-pressed', String(index === selected));
     control.append(element('span', '', pad(turn.n)));
@@ -12447,8 +12892,8 @@ function recorded(turn) {
   return fields.length ? fields : [element('p', 'empty', label('noText'))];
 }
 
-function source(turn) {
-  $('source-title').textContent = join(atTurn(turn), agent(turn));
+function source(turn, inherited = false) {
+  $('source-title').textContent = join(inherited && label('earlier'), atTurn(turn), agent(turn));
   $('source-content').replaceChildren(...recorded(turn));
   $('source').showModal();
 }
@@ -12457,6 +12902,42 @@ function detailCard(name, text, tone) {
   const node = withTone(element('article'), tone);
   node.append(element('h3', '', name), copy(excerpt(text, 310)));
   return node;
+}
+
+function assessmentCard(title, entry, content, prior = false) {
+  const { turn, item, inherited } = entry;
+  const card = withTone(element('article'), item.disposition);
+  const meta = element('div', 'row meta assessment-meta');
+  meta.append(element('span', '', assessmentReference(entry)), element('span', 'badge', label(item.disposition)));
+  card.append(element('h3', '', title), meta, content);
+  if (prior) {
+    const link = button(label('source'), 'text-button', () => source(turn, inherited));
+    link.setAttribute('aria-label', join(label('source'), assessmentReference(entry)));
+    card.append(link);
+  }
+  return card;
+}
+
+function findingDetail(entry) {
+  const { item, previous } = entry;
+  if (!previous) return [assessmentCard(label('assess'), entry, copy(item.claim)), assessmentContext(entry)];
+  const [before, after] = wordingChanged(entry) ? textDiff(previous.item.claim, item.claim) :
+    [copy(previous.item.claim), copy(item.claim)];
+  return [
+    assessmentCard(label('before'), previous, before, true),
+    assessmentContext(entry),
+    assessmentCard(label('after'), entry, after),
+  ];
+}
+
+function assessmentContext(entry) {
+  const { item } = entry;
+  const section = withTone(element('article', 'assessment-reason'), 'challenge');
+  section.append(element('h3', '', label('context')), element('p', 'meta assessment-meta', assessmentReference(entry)));
+  if (item.objection) section.append(field(label('objection'), item.objection, 'challenge'));
+  if (item.evidence?.length) section.append(field(label('evidence'), item.evidence.join('\n')));
+  if (!item.objection && !item.evidence?.length) section.append(copy(label('noContext')));
+  return section;
 }
 
 function selectedDetail(turn, links) {
@@ -12472,19 +12953,9 @@ function selectedDetail(turn, links) {
       detailCard(join(label('after'), label(key)), turn.candidate[key] || '—', 'revise'),
     ];
   }
-  const item = turn.items?.find(entry => entry.id === selectedPart);
-  if (item) {
-    const history = findings.get(item.id);
-    const position = history.findIndex(entry => entry.turn === turn && entry.item === item);
-    const prior = history[position - 1];
-    return [
-      prior && detailCard(join(label('before'), prior.inherited ? label('earlier') : atTurn(prior.turn)),
-        join(label(prior.item.disposition), prior.item.claim), prior.item.disposition),
-      detailCard(label('assess'), join(label(item.disposition), item.claim), item.disposition),
-      item.objection && detailCard(label('objection'), item.objection, 'challenge'),
-      item.evidence?.length && detailCard(label('evidence'), item.evidence.join('\n')),
-    ].filter(Boolean);
-  }
+  const assessment = selectedAssessment();
+  if (assessment) return findingDetail(assessment);
+  if (findings.has(selectedPart)) return [element('p', 'meta', label('noAssessment'))];
   const objection = turn.blockers?.[selectedPart];
   if (objection) {
     const thread = objections.get(selectedPart).filter(entry => entry.index >= selected);
@@ -12503,7 +12974,8 @@ function selectedDetail(turn, links) {
 }
 
 function renderDetail() {
-  const turn = turns[selected];
+  const assessment = selectedAssessment();
+  const turn = assessment?.turn || turns[selected];
   $('detail').hidden = !turn;
   if (!turn) {
     $('detail').replaceChildren();
@@ -12512,15 +12984,21 @@ function renderDetail() {
   const heading = element('div', 'row between');
   heading.id = 'detail-heading';
   const context = element('div');
-  context.append(element('p', 'eyebrow', join(atTurn(turn), agent(turn), turn.forced && label('forced'))));
+  context.append(element('p', 'eyebrow', join(assessment?.inherited && label('earlier'),
+    atTurn(turn), agent(turn), turn.forced && label('forced'))));
   const description = turn.action === 'revise' && revisionOf(turn)
     ? label('versionChanges').replace('{v}', String(turn.v))
     : join(selectedPart, action(turn), revisionOf(turn));
   const title = element('h2', '', description);
   title.id = 'detail-title';
   context.append(title);
+  if (assessment) {
+    const changes = join(statusChanged(assessment) && label('statusChanged'),
+      wordingChanged(assessment) && label('wordingChanged'));
+    if (changes) context.append(element('p', 'meta', changes));
+  }
   const links = element('div', 'row');
-  const sourceButton = button(label('source'), 'btn icon-label', () => source(turn));
+  const sourceButton = button(label('source'), 'btn icon-label', () => source(turn, assessment?.inherited));
   sourceButton.prepend(icon('source'));
   links.append(sourceButton);
   heading.append(context, links);
@@ -12592,9 +13070,11 @@ function proposalChanges(previous, turn) {
 
 function findingChanges(history) {
   const section = element('div');
-  for (const { turn, item, inherited, index } of history) {
+  for (const assessment of history) {
+    const { item, inherited, index } = assessment;
     const entry = element('div', 'field');
-    entry.append(element('p', 'meta', join(inherited && label('earlier'), atTurn(turn), agent(turn))));
+    entry.append(element('p', 'meta', join(assessmentReference(assessment),
+      statusChanged(assessment) && label('statusChanged'), wordingChanged(assessment) && label('wordingChanged'))));
     entry.append(...findingFields(item));
     if (!inherited) entry.append(button(label('showMap'), 'text-button', () => pickFromElsewhere(index, item.id)));
     section.append(entry);
@@ -12622,40 +13102,43 @@ function compareReplies(before, after) {
   return columns;
 }
 
+function addChange(section, title, open, content) {
+  const node = disclosure(title);
+  node.open = open;
+  if (open) node.append(content());
+  node.addEventListener('toggle', () => {
+    if (node.open && node.children.length === 1) node.append(content());
+  });
+  section.append(node);
+  if (open) node.firstElementChild.focus();
+}
+
 function renderChanges(target) {
   const section = $('changes');
   section.replaceChildren(element('h2', '', label('changes')));
-  const entries = [];
   for (const index of proposals) {
     const previous = turns[priorProposals.get(index)];
     if (!previous) continue;
     const turn = turns[index];
-    const node = disclosure(`${revisionOf(previous) || atTurn(previous)} → ${revisionOf(turn) || atTurn(turn)}`);
-    entries.push([node, target === `v${index}`, () => proposalChanges(previous, turn)]);
+    const title = `${revisionOf(previous) || atTurn(previous)} → ${revisionOf(turn) || atTurn(turn)}`;
+    addChange(section, title, target === `v${index}`, () => proposalChanges(previous, turn));
   }
   for (const [id, history] of findings) {
-    const node = disclosure(join(id, excerpt(history[0].item.claim, 150)));
-    entries.push([node, target === id, () => findingChanges(history)]);
+    const title = join(id, excerpt(history[0].item.claim, 150));
+    addChange(section, title, target === id, () => findingChanges(history));
   }
-  if (!entries.length && run.type !== 'debate') {
+  if (run.type !== 'debate') {
     const adjacent = adjacentReplies();
-    if (adjacent.length) section.append(element('p', 'meta field', label('adjacentReplies')));
+    if (adjacent.length) {
+      section.append(element('h3', 'field', label('replyComparisons')),
+        element('p', 'meta', label('adjacentReplies')));
+    }
     for (const [before, after] of adjacent) {
-      const node = disclosure(`${atTurn(before)} → ${atTurn(after)}`);
-      entries.push([node, false, () => compareReplies(before, after)]);
+      addChange(section, `${atTurn(before)} → ${atTurn(after)}`, false, () => compareReplies(before, after));
     }
   }
-  if (!entries.length) {
+  if (section.children.length === 1) {
     section.append(element('p', 'empty', label(run.type === 'debate' ? 'noChanges' : 'noAdjacentReplies')));
-  }
-  for (const [node, open, content] of entries) {
-    node.open = open;
-    if (open) node.append(content());
-    node.addEventListener('toggle', () => {
-      if (node.open && node.children.length === 1) node.append(content());
-    });
-    section.append(node);
-    if (open) node.firstElementChild.focus();
   }
 }
 
@@ -12748,18 +13231,19 @@ function findingOptions() {
     node.value = id;
     return node;
   };
-  $('finding-select').replaceChildren(option('', label('allTurns')),
+  $('finding-select').replaceChildren(option('', label('allFindings')),
     ...Array.from(findings, ([id, history]) =>
       option(id, join(id, excerpt(history[0].item.claim, 94), assessmentCount(history.length)))));
 }
 
 function renderFindingFilter() {
-  $('finding-history').hidden = !findingId;
+  const active = findingId || selectedPart;
+  const history = findings.get(active) || [];
+  $('finding-history').hidden = !history.length;
   $('finding-select').value = findingId;
-  const history = findingId ? findings.get(findingId) : [];
   const earlier = history.filter(entry => entry.inherited).length;
   $('finding-meta').textContent = history.length
-    ? join(assessmentCount(history.length), earlier && `${label('earlierCount')} ${earlier}`) : '';
+    ? join(active, assessmentCount(history.length), earlier && `${label('earlierCount')} ${earlier}`) : '';
 }
 
 function renderHeader() {
@@ -12825,19 +13309,28 @@ function stop() {
   timer = 0;
 }
 
+function focusMapSelection() {
+  const graph = $('graph');
+  const active = graph.querySelector('.finding-point[aria-pressed="true"]') ||
+    graph.querySelector('[aria-pressed="true"]');
+  (active || $('position')).focus();
+}
+
 function select(index, part, focus = false) {
   stop();
   selected = index;
   selectedPart = part;
+  earlierSelection = null;
   renderMap();
-  if (focus) $('graph').querySelector('[aria-pressed="true"]')?.focus();
+  if (focus) focusMapSelection();
 }
 
 function advance(offset, focus = false) {
   const indices = activeIndices();
   if (!indices.length) return;
   const position = Math.max(0, Math.min(indices.length - 1, indices.indexOf(selected) + offset));
-  select(indices[position], findingId, focus || (offset < 0 ? position === 0 : position === indices.length - 1));
+  const part = findings.has(selectedPart) ? selectedPart : '';
+  select(indices[position], part, focus || (offset < 0 ? position === 0 : position === indices.length - 1));
 }
 
 function pickFromElsewhere(index, part = '') {
@@ -12845,8 +13338,10 @@ function pickFromElsewhere(index, part = '') {
   findingId = part;
   selected = index;
   selectedPart = part;
+  earlierSelection = null;
+  if (part) findingPage = Math.floor(findingIds.indexOf(part) / findingsPerPage);
   setView('map');
-  $('graph').querySelector('[aria-pressed="true"]')?.focus();
+  focusMapSelection();
 }
 
 function showChanges(target) {
@@ -12861,11 +13356,27 @@ function expandRail(open) {
 
 $('rail-toggle').addEventListener('click', () => expandRail(!$('rail').classList.contains('expanded')));
 $('finding-select').addEventListener('change', () => {
+  stop();
   findingId = $('finding-select').value;
-  const indices = activeIndices();
-  select(indices.includes(selected) ? selected : indices[0] ?? -1, findingId);
+  if (findingId) {
+    const history = findings.get(findingId);
+    const current = history.find(entry => !entry.inherited && entry.index === selected);
+    chooseFinding(current || firstFindingChange(history));
+    if (earlierSelection) selected = -1;
+  } else if (selected < 0 && turns.length) {
+    selected = 0;
+  }
+  renderMap();
 });
-$('finding-history').addEventListener('click', () => showChanges(findingId));
+$('finding-history').addEventListener('click', () => showChanges(findingId || selectedPart));
+for (const [id, step] of [['finding-prev', -1], ['finding-next', 1]]) {
+  $(id).addEventListener('click', () => {
+    stop();
+    findingPage += step;
+    renderMap();
+    if ($(id).disabled) $(step === 1 ? 'finding-prev' : 'finding-next').focus();
+  });
+}
 $('search').addEventListener('input', () => {
   stop();
   page = 0;
@@ -12900,12 +13411,13 @@ for (const [id, step] of [['page-prev', -1], ['page-next', 1]]) {
 $('play').addEventListener('click', () => {
   if (timer) { stop(); renderMap(); return; }
   const indices = activeIndices();
+  const part = findings.has(selectedPart) ? selectedPart : '';
   let position = 0;
   selected = indices[position];
-  selectedPart = findingId;
+  earlierSelection = null;
+  selectedPart = part;
   timer = setInterval(() => {
     selected = indices[++position];
-    selectedPart = findingId;
     if (position === indices.length - 1) stop();
     renderMap();
   }, 2950);
@@ -12930,6 +13442,7 @@ document.addEventListener('keydown', event => {
 new ResizeObserver(draw).observe($('graph'));
 window.addEventListener('resize', draw);
 narrow.addEventListener('change', () => { if (view === 'map') renderMap(); });
+if (assessments.length) chooseFinding(firstFindingChange(assessments));
 renderHeader();
 renderRail();
 setView('map');
