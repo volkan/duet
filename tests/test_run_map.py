@@ -172,6 +172,62 @@ class TestRunMap(unittest.TestCase):
                 self.save(state, source)
                 self.assertEqual(duet._read_run_map(self.run)["turns"][0]["message"], example)
 
+    def saved_worktree_reply(self, message, summary, *, measured=False):
+        worktree = self.root / "wt"
+        with mock.patch.object(duet, "git_diff_summary", return_value=summary):
+            delivered = duet.append_worktree_diff(message, worktree, "review-worktree")
+        state, source = self.discussion(message=delivered, worktree=str(worktree),
+                                        worktree_for="partner", worktree_branch="review-worktree",
+                                        duet_version=duet.__version__)
+        if measured:
+            written = len(delivered.encode("utf-8"))
+            state["history"][0]["metrics"] = {"delivered_output_bytes": written,
+                                               "handoff_bytes": written - len(message.encode("utf-8"))}
+        self.save(state, source)
+        return duet._read_run_map(self.run)
+
+    def test_quoted_worktree_handoff_cannot_silently_truncate_a_real_recommendation(self):
+        summary = "### git status\n M src.py\n\n### diffstat\n1 file changed\n\n### diff\n+sample"
+        with mock.patch.object(duet, "git_diff_summary", return_value=summary):
+            quoted = duet.append_worktree_diff("Earlier output.", self.root / "wt", "review-worktree")
+        for fenced in (False, True):
+            for measured in (False, True):
+                with self.subTest(fenced=fenced, measured=measured):
+                    example = f"~~~~text\n{quoted}\n~~~~" if fenced else quoted
+                    reply = example + "\n\nKeep this new recommendation."
+                    result = self.saved_worktree_reply(reply, summary + "\n+" + PRIVATE_MARKER, measured=measured)
+                    if fenced or measured:
+                        self.assertEqual(result["turns"][0]["message"], reply)
+                        self.assertFalse(result["partial"])
+                    else:
+                        self.assertNotIn("message", result["turns"][0])
+                        self.assertTrue(result["partial"])
+                    self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+
+    def test_fake_handoff_in_private_worktree_material_stays_out_of_map(self):
+        summary = "### git status\n M src.py\n\n### diffstat\n1 file changed\n\n### diff\n+sample"
+        worktree = self.root / "wt"
+        worktree.mkdir()
+        with mock.patch.object(duet, "git_diff_summary", return_value=summary):
+            embedded = duet.append_worktree_diff(PRIVATE_MARKER, worktree, "review-worktree")
+        (worktree / "private.txt").write_text(embedded, encoding="utf-8")
+        preview = duet._untracked_file_summary(worktree, "private.txt")
+        reply = "Keep the new recommendation."
+        result = self.saved_worktree_reply(reply, summary + "\n\n### untracked file contents\n" + preview)
+        self.assertEqual(result["turns"][0]["message"], reply)
+        self.assertFalse(result["partial"])
+        self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+        for measured in (False, True):
+            with self.subTest(measured=measured):
+                result = self.saved_worktree_reply(reply, summary + "\n\n" + embedded, measured=measured)
+                self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+                if measured:
+                    self.assertEqual(result["turns"][0]["message"], reply)
+                    self.assertFalse(result["partial"])
+                else:
+                    self.assertNotIn("message", result["turns"][0])
+                    self.assertTrue(result["partial"])
+
     def test_real_verification_footer_preserves_earlier_quoted_markers(self):
         quoted = (
             "The example says:\n\n[duet verify passed]\ncommand: an example\n"
@@ -406,7 +462,35 @@ class TestRunMap(unittest.TestCase):
                          ("simulated", "dry_run", True))
         state["history"][0]["session_id"] = "dry-codex-somebody-1787700001"
         self.save(state)
-        self.assertEqual(duet._read_run_map(self.run)["status"], "converged")
+        result = duet._read_run_map(self.run)
+        self.assertEqual((result["status"], result["reason"], result["partial"]),
+                         ("unconfirmed", "unconfirmed", True))
+
+    def test_legacy_reused_sessions_without_usable_transcript_do_not_establish_agreement(self):
+        state, source = self.legacy_preview_archive(["existing-claude-session", "existing-codex-session"])
+        for reason in ("converged", "converged_after_force"):
+            for transcript in (None, "", source[:-24]):
+                with self.subTest(reason=reason, transcript=transcript):
+                    (self.run / "transcript.md").unlink(missing_ok=True)
+                    state["finished_reason"] = reason
+                    self.save(state, transcript)
+                    result = duet._read_run_map(self.run)
+                    self.assertEqual((result["status"], result["reason"], result["partial"]),
+                                     ("unconfirmed", "unconfirmed", True))
+                    self.assertTrue(all(turn["action"] == "unknown" for turn in result["turns"]))
+                    self.assertEqual(json.loads((self.run / "state.json").read_text())["finished_reason"], reason)
+
+    def test_recorded_live_verifier_proves_legacy_archive_was_not_a_preview(self):
+        state, _ = self.discussion(finished_reason="converged")
+        verification = duet.VerifyResult(
+            True, PRIVATE_MARKER, self.root, 0, "", "", self.root / "private.log",
+        )
+        state["history"][0]["verify"] = duet.verify_result_state(verification)
+        self.save(state)
+        result = duet._read_run_map(self.run)
+        self.assertEqual((result["status"], result["reason"], result["partial"]),
+                         ("converged", "converged", True))
+        self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
 
     def test_legacy_live_quoting_of_preview_text_preserves_the_discussion(self):
         state, source = self.legacy_preview_archive(

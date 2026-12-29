@@ -10699,7 +10699,10 @@ _MAP_WORKTREE_MARKER = r"\n\n---\n#### worktree changes \((?P<name>[^\n]*)\)\n"
 _MAP_WORKTREE_FAILURE = "\n\n[duet] git diff failed: "
 _MAP_FENCE_MARKER = r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>[^\n]*)"
 _MAP_FENCE = re.compile(_MAP_FENCE_MARKER, re.MULTILINE)
-_MAP_WORKTREE_OR_FENCE = re.compile(_MAP_FENCE_MARKER + "|" + _MAP_WORKTREE_MARKER, re.MULTILINE)
+_MAP_WORKTREE_OR_FENCE = re.compile(
+    _MAP_FENCE_MARKER + "|" + _MAP_WORKTREE_MARKER + "|(?P<failure>" + re.escape(_MAP_WORKTREE_FAILURE) + ")",
+    re.MULTILINE,
+)
 
 
 def _map_next_fence(fence: str, marker: re.Match) -> str:
@@ -10778,7 +10781,8 @@ def _map_measured_worktree_start(message: str, entry: dict) -> Optional[int]:
     return None
 
 
-def _map_worktree_appendix(message: str, entry: dict, state: dict, after: int) -> Optional[int]:
+def _map_worktree_appendix(message: str, entry: dict, state: dict,
+                           verification: tuple[int, int]) -> Optional[int]:
     slot = _finding_slot_map(state).get(entry["agent"])
     owner = state.get("worktree_for")
     if owner in ("lead", "partner") and slot is not None and slot != owner:
@@ -10786,44 +10790,62 @@ def _map_worktree_appendix(message: str, entry: dict, state: dict, after: int) -
     if "worktree" in state and state["worktree"] is None:
         return None
     at = _map_measured_worktree_start(message, entry)
-    if at is not None and at >= after:
+    if at is not None and not verification[0] <= at < verification[1]:
         return at
     path = _map_text(state.get("worktree"), 4096)
     recorded = pathlib.Path(path) if path else None
     if recorded is None and state.get("duet_version"):
         return None
     branch = _map_text(state.get("worktree_branch"), 4096)
-    return _map_worktree_footer(message, recorded, branch, after)
+    at = _map_worktree_footer(message, recorded, branch, verification)
+    if at is None and recorded is not None and slot is not None and slot == owner:
+        raise _AmbiguousMapBoundary
+    return at
+
+
+def _map_worktree_candidate(message: str, marker: re.Match, recorded: Optional[pathlib.Path],
+                            handoff: str, diffstat: int, trimmed_end: int) -> bool:
+    if marker["failure"] is not None:
+        return recorded is not None
+    if recorded is not None and marker["name"] != recorded.name:
+        return False
+    end = marker.end()
+    if handoff and message.startswith(handoff + "\n", end):
+        end += len(handoff) + 1
+    timeout = "[duet] git diff timed out"
+    return ((end < diffstat and message.startswith("### git status\n", end))
+            or (trimmed_end - end == len(timeout) and message.startswith(timeout, end)))
 
 
 def _map_worktree_footer(message: str, recorded: Optional[pathlib.Path], branch: str,
-                          after: int) -> Optional[int]:
+                          verification: tuple[int, int]) -> Optional[int]:
     handoff = _worktree_handoff_block(recorded, branch) if recorded else ""
     diff = message.rfind("\n\n### diff\n")
     diffstat = message.rfind("\n\n### diffstat\n", 0, diff) if diff >= 0 else -1
     trimmed_end = len(message.rstrip())
-    timeout = "[duet] git diff timed out"
     fence = ""
+    fenced_candidate = False
+    start = None
     for match in _MAP_WORKTREE_OR_FENCE.finditer(message):
         if match["fence"] is not None:
             fence = _map_next_fence(fence, match)
+            if not fence:
+                fenced_candidate = False
             continue
-        if match.start() < after:
+        at = match.start()
+        if verification[0] <= at < verification[1]:
             continue
-        if recorded is not None and match["name"] != recorded.name:
+        if not _map_worktree_candidate(message, match, recorded, handoff, diffstat, trimmed_end):
             continue
-        end = match.end()
-        if handoff and message.startswith(handoff, end):
-            return match.start()
-        if not fence and end < diffstat and message.startswith("### git status\n", end):
-            return match.start()
-        if not fence and trimmed_end - end == len(timeout) and message.startswith(timeout, end):
-            return match.start()
-    if recorded:
-        at = message.rfind(_MAP_WORKTREE_FAILURE, after)
-        if at >= 0:
-            return at
-    return None
+        if fence:
+            fenced_candidate = True
+        elif start is None:
+            start = at
+        else:
+            raise _AmbiguousMapBoundary
+    if fenced_candidate:
+        raise _AmbiguousMapBoundary
+    return start
 
 
 def _map_strip_revision_note(message: str, entry: dict, state: dict) -> str:
@@ -10850,14 +10872,14 @@ def _map_strip_revision_note(message: str, entry: dict, state: dict) -> str:
 def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
     block = _map_recorded_verify(entry.get("verify"))
     normalized = block.replace("\r\n", "\n").replace("\r", "\n")
-    after = 0
+    verification = (0, 0)
     if block:
         for footer in (block, normalized):
-            at = message.rfind(footer)
+            at = message.find(footer)
             if at >= 0:
-                after = at + len(footer)
+                verification = (at, at + len(footer))
                 break
-    worktree = _map_worktree_appendix(message, entry, state, after)
+    worktree = _map_worktree_appendix(message, entry, state, verification)
     if worktree is not None:
         message = message[:worktree]
     message = message.rstrip()
@@ -10917,7 +10939,10 @@ def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agent
     chars = end - start
     for entry, (message, feedback) in zip(entries, parts):
         body = source[slice(*message)]
-        worktree = _map_worktree_appendix(body, entry, state, 0)
+        try:
+            worktree = _map_worktree_appendix(body, entry, state, (0, 0))
+        except _AmbiguousMapBoundary:
+            return False
         if entry.get("forced") is True:
             chars += feedback[1] - feedback[0] + len("\n\n---\n#### human force-feedback\n\n")
         who = entry["agent"]
@@ -10925,6 +10950,20 @@ def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agent
             return False
         chars = entry["len_chars"]
     return True
+
+
+def _map_proven_legacy_agreement(entries: list, turns: list) -> bool:
+    for entry, turn in zip(entries, turns):
+        revision = entry.get("approval_revision")
+        if isinstance(revision, str) and _MAP_REVISION_RE.fullmatch(revision):
+            return True
+        if _map_recorded_verify(entry.get("verify")):
+            return True
+        message = turn.get("message")
+        if message and not (message.startswith(f"[dry-run {turn['backend']}/{turn['who']}")
+                            and message.endswith(_MAP_LEGACY_PREVIEW_TEXT)):
+            return True
+    return False
 
 
 def _map_finding_events(data: dict, state: dict, turns: list) -> None:
@@ -10967,11 +11006,20 @@ def _map_discussion(data: dict, state: dict, entries: list, agents: dict, source
     turns = [_map_turn(entry, agents) for entry in entries]
     for turn, entry, (message, feedback) in zip(turns, entries, parts):
         if turn["action"] == "unknown":
-            turn.update(action="message", message=_map_discussion_message(source[slice(*message)], entry, state))
+            try:
+                reply = _map_discussion_message(source[slice(*message)], entry, state)
+            except _AmbiguousMapBoundary:
+                data["partial"] = True
+            else:
+                turn.update(action="message", message=reply)
         if feedback[0] != feedback[1]:
             turn["feedback"] = source[slice(*feedback)]
     _map_finding_events(data, state, turns)
     data["turns"] = turns
+    if ("dry_run" not in state and not state.get("duet_version")
+            and data["status"] in (FINISHED_CONVERGED, FINISHED_CONVERGED_AFTER_FORCE)
+            and not _map_proven_legacy_agreement(entries, turns)):
+        data.update(status="unconfirmed", reason="unconfirmed", partial=True)
 
 
 _MAP_DEBATE_ACTIONS = {
