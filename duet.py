@@ -13253,8 +13253,9 @@ function selectedDetail(turn, links) {
   const objection = turn.blockers?.[selectedPart];
   if (objection) {
     const thread = objections.get(selectedPart).filter(entry => entry.index >= selected);
-    const answer = thread.find(entry => entry.key === 'answers');
     const resolution = thread.find(entry => entry.key === 'resolved');
+    const answer = thread.find(entry => entry.key === 'answers' &&
+      (!resolution || entry.index === resolution.index - 1));
     return [detailCard(label('objection'), objection, 'challenge'),
       detailCard(join(label('answer'), answer && atTurn(turns[answer.index])), answer?.text || label('noAnswer'), 'answer'),
       detailCard(join(label('closure'), resolution && atTurn(turns[resolution.index])), resolution?.text || label('noClosure'), 'approve')];
