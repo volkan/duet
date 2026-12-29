@@ -191,18 +191,22 @@ class TestRunMap(unittest.TestCase):
         with mock.patch.object(duet, "git_diff_summary", return_value=summary):
             quoted = duet.append_worktree_diff("Earlier output.", self.root / "wt", "review-worktree")
         for fenced in (False, True):
-            for measured in (False, True):
-                with self.subTest(fenced=fenced, measured=measured):
-                    example = f"~~~~text\n{quoted}\n~~~~" if fenced else quoted
-                    reply = example + "\n\nKeep this new recommendation."
-                    result = self.saved_worktree_reply(reply, summary + "\n+" + PRIVATE_MARKER, measured=measured)
-                    if fenced or measured:
-                        self.assertEqual(result["turns"][0]["message"], reply)
-                        self.assertFalse(result["partial"])
-                    else:
-                        self.assertNotIn("message", result["turns"][0])
-                        self.assertTrue(result["partial"])
-                    self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+            for opening in ("", "```text\n", "````python\n"):
+                for measured in (False, True):
+                    with self.subTest(fenced=fenced, opening=opening, measured=measured):
+                        example = f"~~~~text\n{quoted}\n~~~~" if fenced else quoted
+                        reply = example + "\n\nKeep this new recommendation."
+                        if opening:
+                            reply += "\n\n" + opening + "Proposed code."
+                        result = self.saved_worktree_reply(reply, summary + "\n+" + PRIVATE_MARKER,
+                                                           measured=measured)
+                        if measured or (fenced and not opening):
+                            self.assertEqual(result["turns"][0]["message"], reply)
+                            self.assertFalse(result["partial"])
+                        else:
+                            self.assertNotIn("message", result["turns"][0])
+                            self.assertTrue(result["partial"])
+                        self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
 
     def test_fake_handoff_in_private_worktree_material_stays_out_of_map(self):
         summary = "### git status\n M src.py\n\n### diffstat\n1 file changed\n\n### diff\n+sample"
@@ -216,6 +220,13 @@ class TestRunMap(unittest.TestCase):
         result = self.saved_worktree_reply(reply, summary + "\n\n### untracked file contents\n" + preview)
         self.assertEqual(result["turns"][0]["message"], reply)
         self.assertFalse(result["partial"])
+        self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+        with mock.patch.object(duet, "git_diff_summary", return_value=summary):
+            quoted = duet.append_worktree_diff("Earlier output.", worktree, "review-worktree")
+        unclosed = quoted + "\n\n" + reply + "\n\n````python\nProposed code."
+        result = self.saved_worktree_reply(unclosed, summary + "\n\n### untracked file contents\n" + preview)
+        self.assertTrue(result["partial"])
+        self.assertNotIn("message", result["turns"][0])
         self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
         for measured in (False, True):
             with self.subTest(measured=measured):

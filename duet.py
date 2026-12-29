@@ -10817,6 +10817,36 @@ def _map_worktree_candidate(message: str, marker: re.Match, recorded: Optional[p
             or (trimmed_end - end == len(timeout) and message.startswith(timeout, end)))
 
 
+_MAP_UNTRACKED_HEADING = "\n\n### untracked file contents\n"
+_MAP_UNTRACKED_SECTION = re.compile(
+    r"#### [^\n]+\n(?:(`{3,})text\n|"
+    r"\((?:symlink omitted|non-file omitted|binary file omitted|unable to read: [^\n]*)\)(?=\n|\Z))"
+)
+
+
+def _map_worktree_previews(message: str, start: int) -> Iterator[tuple[int, int]]:
+    heading = message.find(_MAP_UNTRACKED_HEADING, start)
+    if heading < 0:
+        return
+    offset = heading + len(_MAP_UNTRACKED_HEADING)
+    while True:
+        section = _MAP_UNTRACKED_SECTION.match(message, offset)
+        if section is None:
+            return
+        end = section.end()
+        fence = section[1]
+        if fence:
+            marker = re.compile(r"\n" + fence + r"(?=\n|\Z)")
+            closing = marker.search(message, end)
+            if closing is None or _markdown_fence(message[end:closing.start()]) != fence:
+                return
+            yield end, closing.start()
+            end = closing.end()
+        if not message.startswith("\n\n#### ", end):
+            return
+        offset = end + 2
+
+
 def _map_worktree_footer(message: str, recorded: Optional[pathlib.Path], branch: str,
                           verification: tuple[int, int]) -> Optional[int]:
     handoff = _worktree_handoff_block(recorded, branch) if recorded else ""
@@ -10826,6 +10856,8 @@ def _map_worktree_footer(message: str, recorded: Optional[pathlib.Path], branch:
     fence = ""
     fenced_candidate = False
     start = None
+    previews = iter(())
+    preview = None
     for match in _MAP_WORKTREE_OR_FENCE.finditer(message):
         if match["fence"] is not None:
             fence = _map_next_fence(fence, match)
@@ -10837,12 +10869,19 @@ def _map_worktree_footer(message: str, recorded: Optional[pathlib.Path], branch:
             continue
         if not _map_worktree_candidate(message, match, recorded, handoff, diffstat, trimmed_end):
             continue
-        if fence:
+        # A fence in the appended handoff can close an unfinished fence in the peer's reply.
+        if start is not None:
+            while preview is None or preview[1] <= at:
+                preview = next(previews, None)
+                if preview is None:
+                    raise _AmbiguousMapBoundary
+            if at < preview[0]:
+                raise _AmbiguousMapBoundary
+        elif fence:
             fenced_candidate = True
-        elif start is None:
-            start = at
         else:
-            raise _AmbiguousMapBoundary
+            start = at
+            previews = _map_worktree_previews(message, start)
     if fenced_candidate:
         raise _AmbiguousMapBoundary
     return start
