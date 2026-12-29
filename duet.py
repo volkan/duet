@@ -10948,8 +10948,7 @@ def _map_strip_revision_note(message: str, entry: dict, state: dict) -> str:
     return message
 
 
-def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
-    block = _map_recorded_verify(entry.get("verify"))
+def _map_strip_worktree(message: str, entry: dict, state: dict, block: str) -> str:
     normalized = block.replace("\r\n", "\n").replace("\r", "\n")
     verification = (0, 0)
     if block:
@@ -10958,10 +10957,12 @@ def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
             if at >= 0:
                 verification = (at, at + len(footer))
                 break
-    worktree = _map_worktree_appendix(message, entry, state, verification)
-    if worktree is not None:
-        message = message[:worktree]
-    message = message.rstrip()
+    return message[:_map_worktree_appendix(message, entry, state, verification)]
+
+
+def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
+    block = _map_recorded_verify(entry.get("verify"))
+    message = _map_strip_worktree(message, entry, state, block).rstrip()
     denial = format_tool_denial_note(entry["agent"], entry.get("tool_denials"))
     if denial:
         message = _map_strip_saved_suffix(message, "\n\n" + denial)
@@ -10997,6 +10998,30 @@ def _map_legacy_preview_session(session: str, backend: str, who: str) -> bool:
     return re.fullmatch(rf"dry-{backend}-{agent}[0-9]{{10}}", session) is not None
 
 
+def _map_legacy_preview_sizes(entries: list, index: int, seed_chars: int,
+                              feedback_chars: int) -> tuple[int, ...]:
+    prior = entries[index - 1] if index else None
+    chars = prior["len_chars"] if prior is not None else seed_chars
+    entry = entries[index]
+    if entry.get("forced") is not True:
+        return (chars,)
+    if prior and prior["agent"] == entry["agent"] and prior.get("forced") is not True:
+        # Older loops could stop before updating the speaker and the previous message.
+        chars = entries[index - 2]["len_chars"] if index > 1 else seed_chars
+    return (feedback_chars, chars + feedback_chars + len("\n\n---\n#### human force-feedback\n\n"))
+
+
+def _map_legacy_preview_body(body: str, entry: dict, state: dict) -> str:
+    verify = entry.get("verify")
+    block = _map_recorded_verify(verify)
+    body = _map_strip_worktree(body, entry, state, block)
+    if verify is None:
+        return body
+    # Older previews could run the verifier. Require its exact recorded footer.
+    stripped = _map_strip_saved_suffix(body, block)
+    return stripped if stripped != body else ""
+
+
 def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agents: dict) -> bool:
     if "dry_run" in state or state.get("duet_version") or not entries:
         return False
@@ -11006,7 +11031,7 @@ def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agent
         who, session = entry["agent"], entry.get("session_id")
         if (agents[who][1] not in _MAP_LEGACY_PREVIEW_BACKENDS or not isinstance(session, str)
                 or not session or session != sessions.get(who)
-                or any(entry.get(key) is not None for key in ("finished_reason", "approval_revision", "verify"))):
+                or any(entry.get(key) is not None for key in ("finished_reason", "approval_revision"))):
             return False
     if not source:
         return not state.get("continue_from") and all(
@@ -11022,45 +11047,64 @@ def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agent
     if transcript is None:
         return False
     (start, end), parts = transcript
-    chars = end - start
-    for entry, (message, feedback) in zip(entries, parts):
-        body = source[slice(*message)]
+    for index, (entry, (message, feedback)) in enumerate(zip(entries, parts)):
         try:
-            worktree = _map_worktree_appendix(body, entry, state, (0, 0))
+            body = _map_legacy_preview_body(source[slice(*message)], entry, state)
         except _AmbiguousMapBoundary:
             return False
-        sizes = (chars,)
-        if entry.get("forced") is True:
-            feedback_chars = feedback[1] - feedback[0]
-            sizes = (feedback_chars, chars + feedback_chars + len("\n\n---\n#### human force-feedback\n\n"))
+        sizes = _map_legacy_preview_sizes(entries, index, end - start, feedback[1] - feedback[0])
         who = entry["agent"]
-        if not any(_map_legacy_preview_reply(body[:worktree], who, agents[who][1], size, state)
+        if not any(_map_legacy_preview_reply(body, who, agents[who][1], size, state)
                    for size in sizes):
             return False
-        chars = entry["len_chars"]
     return True
 
 
-def _map_proven_legacy_agreement(entries: list, turns: list, state: dict) -> bool:
-    for entry, turn in zip(entries, turns):
-        revision = entry.get("approval_revision")
-        if isinstance(revision, str) and _MAP_REVISION_RE.fullmatch(revision):
-            return True
-        if _map_recorded_verify(entry.get("verify")):
-            return True
-        message = turn.get("message")
-        if message and not _map_legacy_preview_reply(message, turn["who"], turn["backend"], None, state):
-            return True
-    return False
-
-
-def _map_legacy_agent_error(message: str, turn: dict, entry: dict, state: dict) -> bool:
-    if state.get("duet_version") or "dry_run" in state or not message.startswith("[duet] AGENT ERROR: "):
+def _map_legacy_approval(entry: dict, turn: dict, state: dict) -> bool:
+    metrics = entry.get("metrics")
+    counted = metrics.get("convergence_counted") if isinstance(metrics, dict) else None
+    if counted is False:
         return False
-    backend = re.escape(turn["backend"])
-    if backend and re.match(rf"\[duet\] AGENT ERROR: {backend} exited -?[0-9]+\r?\nstderr:", message):
+    message = turn.get("message", "")
+    if not message and state.get("dry_run") is not False:
+        return False
+    if _map_legacy_preview_reply(message.partition("\n\n")[0], turn["who"], turn["backend"], None, state):
+        return False
+    verify = entry.get("verify")
+    if verify is not None:
+        return (bool(_map_recorded_verify(verify)) and verify["ok"]
+                and type(verify.get("exit_code")) is int and verify["exit_code"] == 0
+                and verify.get("timed_out") is False)
+    if counted is True:
         return True
-    return state.get("finished_reason") in (FINISHED_FORCE_STOP, FINISHED_AGENT_ERROR) and entry is state["history"][-1]
+    sentinel = _map_text(state.get("sentinel"), TASK_MAX_CHARS) or DEFAULT_SENTINEL
+    return convergence_proposed(message, sentinel)
+
+
+def _map_discussion_pair(entries: list, turns: list, state: dict) -> bool:
+    if len(entries) < 2 or entries[-2]["agent"] == entries[-1]["agent"]:
+        return False
+    last_entries, last_turns = entries[-2:], turns[-2:]
+    if any(turn["action"] in ("error", "stopped") for turn in last_turns):
+        return False
+    revision = last_entries[-1].get("approval_revision")
+    if _has_approval_pair(last_entries):
+        return isinstance(revision, str) and _MAP_REVISION_RE.fullmatch(revision) is not None
+    if any("approval_revision" in entry for entry in last_entries):
+        return False
+    version = _map_text(state.get("duet_version"), 32)
+    if version:
+        release = re.fullmatch(r"([0-9]+)\.([0-9]+)\.([0-9]+)", version)
+        # 0.2.26 was the first release that required approvals on the same revision.
+        if release is None or tuple(map(int, release.groups())) >= (0, 2, 26):
+            return False
+    return all(_map_legacy_approval(entry, turn, state)
+               for entry, turn in zip(last_entries, last_turns))
+
+
+def _map_legacy_agent_error(message: str, state: dict) -> bool:
+    return (not state.get("duet_version") and "dry_run" not in state
+            and message.startswith("[duet] AGENT ERROR: "))
 
 
 def _map_finding_events(data: dict, state: dict, turns: list) -> None:
@@ -11104,7 +11148,7 @@ def _map_discussion(data: dict, state: dict, entries: list, agents: dict, source
     for turn, entry, (message, feedback) in zip(turns, entries, parts):
         if turn["action"] == "unknown":
             body = source[slice(*message)]
-            if _map_legacy_agent_error(body, turn, entry, state):
+            if _map_legacy_agent_error(body, state):
                 turn.update(action="error", rationale=FINISHED_AGENT_ERROR)
             else:
                 try:
@@ -11115,12 +11159,11 @@ def _map_discussion(data: dict, state: dict, entries: list, agents: dict, source
                     turn.update(action="message", message=reply)
         if feedback[0] != feedback[1]:
             turn["feedback"] = source[slice(*feedback)]
+    if (data["status"] in (FINISHED_CONVERGED, FINISHED_CONVERGED_AFTER_FORCE)
+            and not _map_discussion_pair(entries, turns, state)):
+        data.update(status="unconfirmed", reason="unconfirmed", partial=True)
     _map_finding_events(data, state, turns)
     data["turns"] = turns
-    if ("dry_run" not in state and not state.get("duet_version")
-            and data["status"] in (FINISHED_CONVERGED, FINISHED_CONVERGED_AFTER_FORCE)
-            and not _map_proven_legacy_agreement(entries, turns, state)):
-        data.update(status="unconfirmed", reason="unconfirmed", partial=True)
 
 
 _MAP_DEBATE_ACTIONS = {

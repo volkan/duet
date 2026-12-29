@@ -1345,6 +1345,8 @@ The offer does not wait for input. Run `duet --map "$RUN"` to create a map,
 including for an older saved run. Duet prints the local file URI on stdout.
 Step through saved replies, findings, and proposal revisions in the map.
 
+For older runs, the map shows “Unconfirmed” if it cannot verify both approvals.
+
 The map requires `state.json`. If `transcript.md` is absent, the map is partial.
 Duet limits each input file to 16 MiB and history to 1,000 entries.
 

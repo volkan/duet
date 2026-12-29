@@ -497,7 +497,7 @@ class TestRunMap(unittest.TestCase):
         self.assertEqual(result["reason"], "dry_run")
         self.assertEqual(result["turns"], [])
 
-    def legacy_preview_archive(self, sessions, *, quoted=False, bare_sentinel=False):
+    def legacy_preview_archive(self, sessions, *, quoted=False, bare_sentinel=False, verify=None):
         seed = "Check the possibility of rain."
         state, _ = self.discussion(task=seed, finished_reason="converged")
         agents = [dict(peer, session_id=sid) for peer, sid in zip(AGENTS, sessions)]
@@ -509,12 +509,16 @@ class TestRunMap(unittest.TestCase):
             if not bare_sentinel:
                 reply += "LGTM rationale: dry-run accepted the harness path and has no real agent output to review.\n"
             reply += "<<<LGTM>>>"
+            if verify is not None:
+                reply += "\n\n" + duet.format_verify_success_block(verify)
             if quoted:
                 reply += "\n\nThe example above is a literal quote."
             source += section(peer["name"], peer["role"], "agent", reply)
             chars = len(reply)
             state["history"].append(dict(turn=turn, agent=peer["name"], len_chars=chars,
                                          session_id=peer["session_id"]))
+            if verify is not None:
+                state["history"][-1]["verify"] = duet.verify_result_state(verify)
         return state, source
 
     def test_legacy_mock_agreement_is_displayed_only_as_a_simulation(self):
@@ -566,8 +570,49 @@ class TestRunMap(unittest.TestCase):
                     self.assertTrue(all(turn["action"] == "unknown" for turn in result["turns"]))
                     self.assertEqual(json.loads((self.run / "state.json").read_text())["finished_reason"], reason)
 
-    def test_recorded_live_verifier_proves_legacy_archive_was_not_a_preview(self):
-        state, _ = self.discussion(finished_reason="converged")
+    def test_legacy_verifier_can_run_during_a_preview(self):
+        verify = duet.VerifyResult(True, PRIVATE_MARKER, self.root, 0, "", "", self.root / "private.log")
+        cases = (
+            (["dry-claude-lead-1787700000", "dry-codex-partner-1787700001"], "simulated"),
+            (["existing-claude-session", "existing-codex-session"], "unconfirmed"),
+        )
+        for sessions, state_only in cases:
+            state, source = self.legacy_preview_archive(sessions, verify=verify)
+            for transcript, status in ((source, "simulated"), (None, state_only)):
+                with self.subTest(sessions=sessions, transcript=transcript is not None):
+                    (self.run / "transcript.md").unlink(missing_ok=True)
+                    self.save(state, transcript)
+                    result = duet._read_run_map(self.run)
+                    self.assertEqual(result["status"], status)
+                    self.assertEqual(result["reason"], "dry_run" if status == "simulated" else status)
+                    self.assertTrue(all("message" not in turn for turn in result["turns"]))
+                    self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+
+    def test_legacy_forced_preview_reuses_the_input_of_the_repeated_speaker(self):
+        state, source = self.legacy_preview_archive(
+            ["existing-claude-session", "existing-codex-session"])
+        state["finished_reason"] = "converged_after_force"
+        feedback = "Test the other input."
+        prior_input = "a" * state["history"][0]["len_chars"]
+        request = f"{prior_input}\n\n---\n#### human force-feedback\n{feedback}\n"
+        forced = (f"[dry-run claude/lead] received {len(request)} chars\n"
+                  "LGTM rationale: dry-run accepted the harness path and has no real agent output to review.\n"
+                  "<<<LGTM>>>")
+        source += f"\n## human — force-feedback (next: lead)\n\n{feedback}\n"
+        for reply, simulated in ((forced, True), (forced + "\n\nA literal example.", False)):
+            with self.subTest(simulated=simulated):
+                state["history"][2:] = [dict(turn=3, agent="lead", len_chars=len(reply), forced=True,
+                                             session_id="existing-claude-session")]
+                self.save(state, source + section("lead", "reviewer", "forced", reply))
+                result = duet._read_run_map(self.run)
+                self.assertEqual(result["status"], "simulated" if simulated else "unconfirmed")
+                if simulated:
+                    self.assertEqual((result["reason"], result["turns"]), ("dry_run", []))
+                else:
+                    self.assertEqual(result["turns"][-1]["message"], reply)
+
+    def test_recorded_live_verifier_proves_one_approval_without_proving_a_pair(self):
+        state, _ = self.discussion(finished_reason="converged", dry_run=False)
         verification = duet.VerifyResult(
             True, PRIVATE_MARKER, self.root, 0, "", "", self.root / "private.log",
         )
@@ -575,20 +620,78 @@ class TestRunMap(unittest.TestCase):
         self.save(state)
         result = duet._read_run_map(self.run)
         self.assertEqual((result["status"], result["reason"], result["partial"]),
-                         ("converged", "converged", True))
+                         ("unconfirmed", "unconfirmed", True))
         self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+
+    def test_legacy_forced_agreement_needs_both_peer_approvals(self):
+        sentinel = "APPROVED"
+        approval = f"LGTM rationale: The check covers both valid and invalid inputs.\n{sentinel}"
+        examples = (
+            (approval, "converged_after_force"),
+            (f"Example only:\n```text\n{approval}\n```", "unconfirmed"),
+            ("The check omits invalid inputs.", "unconfirmed"),
+        )
+        for earlier, status in examples:
+            with self.subTest(earlier=earlier):
+                state, source = self.discussion(message=earlier, sentinel=sentinel,
+                                                finished_reason="converged_after_force",
+                                                duet_version="0.2.25", dry_run=False)
+                state["history"].append(dict(turn=2, agent="lead", len_chars=len(approval), forced=True))
+                source += "\n## human — force-feedback (next: lead)\n\nCheck it again.\n"
+                self.save(state, source + section("lead", "reviewer", "forced", approval))
+                result = duet._read_run_map(self.run)
+                self.assertEqual((result["status"], result["reason"], result["partial"]),
+                                 (status, status, status == "unconfirmed"))
+                self.assertEqual([turn["message"] for turn in result["turns"]], [earlier, approval])
+
+    def test_two_successful_legacy_verifications_need_live_evidence_without_transcript(self):
+        state, _ = self.discussion(finished_reason="converged", dry_run=False)
+        verification = duet.VerifyResult(
+            True, PRIVATE_MARKER, self.root, 0, "", "", self.root / "private.log",
+        )
+        state["history"][0]["verify"] = duet.verify_result_state(verification)
+        state["history"].append(dict(turn=2, agent="lead", len_chars=10))
+        for success in (True, False):
+            with self.subTest(success=success):
+                state["history"][1]["verify"] = dict(duet.verify_result_state(verification),
+                                                    ok=success, exit_code=0 if success else 1)
+                self.save(state)
+                result = duet._read_run_map(self.run)
+                status = "converged" if success else "unconfirmed"
+                self.assertEqual((result["status"], result["reason"], result["partial"]),
+                                 (status, status, True))
+                self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+
+    def test_revision_bound_agreement_requires_a_matching_pair_even_with_approval_text(self):
+        approval = "LGTM rationale: The check covers both valid and invalid inputs.\n<<<LGTM>>>"
+        state, source = self.discussion(message=approval, dry_run=False, duet_version="0.2.26",
+                                        finished_reason="converged")
+        state["history"].append(dict(turn=2, agent="lead", len_chars=len(approval)))
+        source += section("lead", "reviewer", "agent", approval)
+        for first, last in ((None, None), ("a" * 64, None), ("a" * 64, "b" * 64), ("a" * 64, "a" * 64)):
+            with self.subTest(first=first, last=last):
+                for entry, revision in zip(state["history"], (first, last)):
+                    entry.pop("approval_revision", None)
+                    if revision is not None:
+                        entry["approval_revision"] = revision
+                self.save(state, source)
+                result = duet._read_run_map(self.run)
+                status = "converged" if first and first == last else "unconfirmed"
+                self.assertEqual((result["status"], result["reason"], result["partial"]),
+                                 (status, status, status == "unconfirmed"))
+                self.assertEqual([turn["message"] for turn in result["turns"]], [approval, approval])
 
     def test_legacy_live_quoting_of_preview_text_preserves_the_discussion(self):
         state, source = self.legacy_preview_archive(
             ["existing-claude-session", "existing-codex-session"], quoted=True)
         self.save(state, source)
         result = duet._read_run_map(self.run)
-        self.assertEqual(result["status"], "converged")
+        self.assertEqual(result["status"], "unconfirmed")
         self.assertEqual(len(result["turns"]), 2)
         self.assertIn("The example above is a literal quote.", result["turns"][-1]["message"])
 
     def test_early_error_and_forced_timeout_do_not_expose_diagnostics(self):
-        first = "[duet] AGENT ERROR: codex exited 1\nstderr:\n" + PRIVATE_MARKER
+        first = f"[duet] AGENT ERROR: [Errno 13] Permission denied: '{PRIVATE_MARKER}'"
         timed_out = "[duet] AGENT ERROR: claude exited 124\nstderr:\n" + PRIVATE_MARKER
         timed_out += "\n[duet] TIMEOUT after 60s"
         quoted = "The old run had this example:\n\n```text\n"
@@ -603,6 +706,13 @@ class TestRunMap(unittest.TestCase):
         self.assertEqual([turn["action"] for turn in result["turns"]], ["error", "error", "message"])
         self.assertEqual(result["turns"][-1]["message"], quoted)
         self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+
+    def test_current_reply_may_start_with_the_old_error_prefix(self):
+        reply = "[duet] AGENT ERROR: example from an older run\n\nUse the recorded timeout."
+        self.save(*self.discussion(message=reply, dry_run=False, duet_version="0.2.37"))
+        result = duet._read_run_map(self.run)
+        self.assertEqual((result["turns"][0]["action"], result["turns"][0]["message"]),
+                         ("message", reply))
 
     def test_map_is_standalone(self):
         conflicts = [
