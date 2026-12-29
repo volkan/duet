@@ -842,6 +842,7 @@ runs/                                       # or <cwd>/.duet/runs/ for foreign -
     decision.json                            # same result for scripts
     feedback.json                            # latest human outcome, only after --feedback
     state.json                               # task, agents, session_ids, history,
+                                             # seed_origin, history[].worktree_handoff_chars,
                                              # phase, finished_reason, duet_pid,
                                              # sentinel/sandbox/permissions/reasoning,
                                              # worktree/worktree_for/worktree_kind,
@@ -1347,7 +1348,9 @@ Step through saved replies, findings, and proposal revisions in the map.
 The map requires `state.json`. If `transcript.md` is absent, the map is partial.
 Duet limits each input file to 16 MiB and history to 1,000 entries.
 
-The map can contain sensitive discussion text. Duet does not infer missing text.
+The map can contain sensitive discussion text. If Duet cannot separate a reply
+from Git output, it omits that reply and marks the map as partial.
+Duet omits opening text copied from an earlier session and legacy agent error diagnostics.
 This command does not run peers, resume the run, or change its archive.
 
 ### Review changes

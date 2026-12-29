@@ -608,6 +608,7 @@ class DuetConfig:
     _kickoff_kind: Optional[str] = dataclasses.field(default=None, repr=False)
     _worktree_kind: Optional[str] = dataclasses.field(default=None, repr=False)
     _owned_worktree_path: Optional[pathlib.Path] = dataclasses.field(default=None, repr=False)
+    _seed_origin: Optional[str] = dataclasses.field(default=None, init=False, repr=False)
     add_dirs: list[pathlib.Path] = dataclasses.field(default_factory=list)
                                                   # extra `--add-dir` paths for claude — needed
                                                   # when the task reads/writes outside cwd
@@ -4962,10 +4963,12 @@ def derive_seed(cfg: DuetConfig, run_dir: Optional[pathlib.Path] = None, *,
     """Derive the first message for the opening speaker."""
     seed = _configured_seed(cfg)
     if seed:
+        cfg._seed_origin = "kickoff" if cfg.kickoff else "task"
         return seed
     # If agent[0] has a session_id, ask it to dump its latest plan/message.
     a0 = cfg.agents[0]
     if a0.session_id:
+        cfg._seed_origin = "session"
         guard_cwd_keyed_resume_before_call(cfg, a0, first_turn_for_agent=False)
         print(f"[duet] extracting latest message from {a0.backend} session "
               f"{a0.session_id[:8]}…")
@@ -5496,6 +5499,8 @@ def _build_run_state(cfg: DuetConfig, *, turns_used: int, history: list,
         auditor = cfg.debate.auditor
         state.update(mode="debate", duration_seconds=cfg.debate.duration_seconds,
                      auditor=agent_state(auditor) if auditor else None)
+    if cfg._seed_origin is not None:
+        state["seed_origin"] = cfg._seed_origin
     if cfg.recap:
         state["recap_path"] = str(recap_path.resolve())
     if cfg.finding_reports:
@@ -5972,13 +5977,15 @@ def _execute_turn(cfg: DuetConfig, *, turn: int, speaker: Agent, last_msg: str,
                               convergence_hit, recap_path)
 
     reply, tool_denials = _append_tool_denial_note(reply, speaker, output is not None)
+    before_handoff = len(reply)
     before_handoff_bytes = len(reply.encode("utf-8"))
     if wt_path is not None and speaker.cwd_override == wt_path:
         reply = append_worktree_diff(reply, wt_path, wt_branch)
 
     log(speaker.name, speaker.role, reply, kind="forced" if forced else "agent")
     history_entry = {"turn": turn, "agent": speaker.name, "elapsed_s": elapsed,
-                     "len_chars": len(reply), "session_id": speaker.session_id}
+                     "len_chars": len(reply), "session_id": speaker.session_id,
+                     "worktree_handoff_chars": len(reply) - before_handoff - reply.count("\r\n", before_handoff)}
     if forced:
         history_entry["forced"] = True
     _record_tool_denials(history_entry, tool_denials)
@@ -10679,6 +10686,11 @@ def _map_opening_topic(source: str, bounds: tuple[int, int], state: dict) -> str
     metrics = state.get("metrics")
     if state.get("continue_from") or (isinstance(metrics, dict) and metrics.get("seed_entry")):
         return ""
+    if "seed_origin" in state:
+        if state["seed_origin"] != "kickoff":
+            return ""
+    elif not _map_legacy_kickoff(state, metrics):
+        return ""
     start, end = bounds
     limit = min(end, start + _MAP_TOPIC_LIMIT)
     opening = source[start:limit].strip()
@@ -10692,6 +10704,16 @@ def _map_opening_topic(source: str, bounds: tuple[int, int], state: dict) -> str
             if isinstance(session, str) and len(session) >= 8 and session in opening:
                 return ""
     return opening.rstrip() + " …" if opening and limit < end else opening
+
+
+def _map_legacy_kickoff(state: dict, metrics: object) -> bool:
+    if isinstance(metrics, dict) and _metrics_nonnegative_amount(metrics.get("seed_elapsed_s")) is not None:
+        return True
+    lead = state["agents"][0]
+    if not isinstance(lead, dict) or lead.get("session_id"):
+        return False
+    return not any(entry.get("agent") == lead.get("name") and entry.get("session_id")
+                   for entry in state["history"])
 
 
 _MAP_VERIFY_END = re.compile(r"\n\[/duet verify (passed|failed)\]\Z")
@@ -10763,6 +10785,19 @@ def _map_recorded_verify(verify: object) -> str:
 
 
 def _map_measured_worktree_start(message: str, entry: dict) -> Optional[int]:
+    if "worktree_handoff_chars" in entry:
+        size = _finding_turn(entry["worktree_handoff_chars"])
+        if size is None or size > len(message):
+            raise _AmbiguousMapBoundary
+        at = len(message)
+        # A force append can normalize CRLF pairs after this count was recorded.
+        for _ in range(size):
+            if not at:
+                raise _AmbiguousMapBoundary
+            at -= 2 if at >= 2 and message[at - 2:at] == "\r\n" else 1
+        if not size or _map_worktree_marker(message, at):
+            return at
+        raise _AmbiguousMapBoundary
     metrics = entry.get("metrics")
     if not isinstance(metrics, dict):
         return None
@@ -10775,10 +10810,14 @@ def _map_measured_worktree_start(message: str, entry: dict) -> Optional[int]:
     if handoff == 0:
         return len(message)
     tail = delivered[-handoff:].decode("utf-8", errors="replace")
-    match = _MAP_WORKTREE_OR_FENCE.match(tail)
-    if (match is not None and match["name"] is not None) or tail.startswith(_MAP_WORKTREE_FAILURE):
+    if _map_worktree_marker(tail, 0):
         return len(message) - len(tail)
     return None
+
+
+def _map_worktree_marker(message: str, at: int) -> bool:
+    match = _MAP_WORKTREE_OR_FENCE.match(message, at)
+    return match is not None and (match["name"] is not None or match["failure"] is not None)
 
 
 def _map_worktree_appendix(message: str, entry: dict, state: dict,
@@ -10840,7 +10879,7 @@ def _map_worktree_previews(message: str, start: int) -> Iterator[tuple[int, int]
             closing = marker.search(message, end)
             if closing is None or _markdown_fence(message[end:closing.start()]) != fence:
                 return
-            yield end, closing.start()
+            yield section.start(1), closing.end()
             end = closing.end()
         if not message.startswith("\n\n#### ", end):
             return
@@ -10854,36 +10893,37 @@ def _map_worktree_footer(message: str, recorded: Optional[pathlib.Path], branch:
     diffstat = message.rfind("\n\n### diffstat\n", 0, diff) if diff >= 0 else -1
     trimmed_end = len(message.rstrip())
     fence = ""
-    fenced_candidate = False
     start = None
+    quoted = False
+    handoff_end = 0
     previews = iter(())
     preview = None
     for match in _MAP_WORKTREE_OR_FENCE.finditer(message):
+        at = match.start()
+        if at < handoff_end or verification[0] <= at < verification[1]:
+            continue
+        while preview is not None and preview[1] <= at:
+            preview = next(previews, None)
+        if preview is not None and preview[0] <= at:
+            continue
         if match["fence"] is not None:
             fence = _map_next_fence(fence, match)
-            if not fence:
-                fenced_candidate = False
-            continue
-        at = match.start()
-        if verification[0] <= at < verification[1]:
+            if quoted and not fence:
+                start = None
+                quoted = False
+                preview = None
             continue
         if not _map_worktree_candidate(message, match, recorded, handoff, diffstat, trimmed_end):
             continue
-        # A fence in the appended handoff can close an unfinished fence in the peer's reply.
         if start is not None:
-            while preview is None or preview[1] <= at:
-                preview = next(previews, None)
-                if preview is None:
-                    raise _AmbiguousMapBoundary
-            if at < preview[0]:
-                raise _AmbiguousMapBoundary
-        elif fence:
-            fenced_candidate = True
-        else:
-            start = at
-            previews = _map_worktree_previews(message, start)
-    if fenced_candidate:
-        raise _AmbiguousMapBoundary
+            raise _AmbiguousMapBoundary
+        start = at
+        quoted = bool(fence)
+        # Generated fences cannot close a fence left open in the peer's reply.
+        if handoff and message.startswith(handoff + "\n", match.end()):
+            handoff_end = match.end() + len(handoff) + 1
+        previews = _map_worktree_previews(message, start)
+        preview = next(previews, None)
     return start
 
 
@@ -10937,17 +10977,24 @@ def _map_discussion_message(message: str, entry: dict, state: dict) -> str:
 _MAP_LEGACY_PREVIEW_TEXT = (
     "LGTM rationale: dry-run accepted the harness path and has no real agent output to review.\n<<<LGTM>>>"
 )
+_MAP_LEGACY_PREVIEW_SENTINEL = "<<<LGTM>>>"
 _MAP_LEGACY_PREVIEW_BACKENDS = {"claude", "codex", "gemini", "copilot", "opencode"}
 
 
-def _map_legacy_preview_reply(message: str, agent: str, backend: str, chars: int, state: dict) -> bool:
+def _map_legacy_preview_reply(message: str, agent: str, backend: str, chars: Optional[int], state: dict) -> bool:
     fast = r"(?: fast)?" if backend == "codex" else ""
     path = _map_text(state.get("worktree"), 4096)
     worktree = "(?:" + re.escape(" wt=" + path) + ")?" if path else ""
     reasoning = r"(?: reasoning=(?:" + "|".join(REASONING_LEVELS) + "))?"
     opening = re.escape(f"[dry-run {backend}/{agent}") + fast + worktree + reasoning
-    closing = re.escape(f"] received {chars} chars\n" + _MAP_LEGACY_PREVIEW_TEXT)
-    return re.fullmatch(opening + closing, message) is not None
+    size = str(chars) if chars is not None else r"[0-9]+"
+    payload = "|".join(re.escape(text) for text in (_MAP_LEGACY_PREVIEW_SENTINEL, _MAP_LEGACY_PREVIEW_TEXT))
+    return re.fullmatch(opening + rf"\] received {size} chars\n(?:{payload})", message) is not None
+
+
+def _map_legacy_preview_session(session: str, backend: str, who: str) -> bool:
+    agent = "(?:" + re.escape(who) + "-)?"
+    return re.fullmatch(rf"dry-{backend}-{agent}[0-9]{{10}}", session) is not None
 
 
 def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agents: dict) -> bool:
@@ -10961,12 +11008,12 @@ def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agent
                 or not session or session != sessions.get(who)
                 or any(entry.get(key) is not None for key in ("finished_reason", "approval_revision", "verify"))):
             return False
-    if source is None:
+    if not source:
         return not state.get("continue_from") and all(
-            re.fullmatch(re.escape(f"dry-{agents[entry['agent']][1]}-{entry['agent']}-")
-                         + r"[0-9]{10}", entry["session_id"]) is not None for entry in entries
+            _map_legacy_preview_session(entry["session_id"], agents[entry["agent"]][1], entry["agent"])
+            for entry in entries
         )
-    if _MAP_LEGACY_PREVIEW_TEXT not in source:
+    if "[dry-run " not in source:
         return False
     try:
         transcript = _map_discussion_parts(source, entries, agents, state)
@@ -10982,16 +11029,19 @@ def _map_legacy_preview(state: dict, source: Optional[str], entries: list, agent
             worktree = _map_worktree_appendix(body, entry, state, (0, 0))
         except _AmbiguousMapBoundary:
             return False
+        sizes = (chars,)
         if entry.get("forced") is True:
-            chars += feedback[1] - feedback[0] + len("\n\n---\n#### human force-feedback\n\n")
+            feedback_chars = feedback[1] - feedback[0]
+            sizes = (feedback_chars, chars + feedback_chars + len("\n\n---\n#### human force-feedback\n\n"))
         who = entry["agent"]
-        if not _map_legacy_preview_reply(body[:worktree], who, agents[who][1], chars, state):
+        if not any(_map_legacy_preview_reply(body[:worktree], who, agents[who][1], size, state)
+                   for size in sizes):
             return False
         chars = entry["len_chars"]
     return True
 
 
-def _map_proven_legacy_agreement(entries: list, turns: list) -> bool:
+def _map_proven_legacy_agreement(entries: list, turns: list, state: dict) -> bool:
     for entry, turn in zip(entries, turns):
         revision = entry.get("approval_revision")
         if isinstance(revision, str) and _MAP_REVISION_RE.fullmatch(revision):
@@ -10999,10 +11049,18 @@ def _map_proven_legacy_agreement(entries: list, turns: list) -> bool:
         if _map_recorded_verify(entry.get("verify")):
             return True
         message = turn.get("message")
-        if message and not (message.startswith(f"[dry-run {turn['backend']}/{turn['who']}")
-                            and message.endswith(_MAP_LEGACY_PREVIEW_TEXT)):
+        if message and not _map_legacy_preview_reply(message, turn["who"], turn["backend"], None, state):
             return True
     return False
+
+
+def _map_legacy_agent_error(message: str, turn: dict, entry: dict, state: dict) -> bool:
+    if state.get("duet_version") or "dry_run" in state or not message.startswith("[duet] AGENT ERROR: "):
+        return False
+    backend = re.escape(turn["backend"])
+    if backend and re.match(rf"\[duet\] AGENT ERROR: {backend} exited -?[0-9]+\r?\nstderr:", message):
+        return True
+    return state.get("finished_reason") in (FINISHED_FORCE_STOP, FINISHED_AGENT_ERROR) and entry is state["history"][-1]
 
 
 def _map_finding_events(data: dict, state: dict, turns: list) -> None:
@@ -11045,19 +11103,23 @@ def _map_discussion(data: dict, state: dict, entries: list, agents: dict, source
     turns = [_map_turn(entry, agents) for entry in entries]
     for turn, entry, (message, feedback) in zip(turns, entries, parts):
         if turn["action"] == "unknown":
-            try:
-                reply = _map_discussion_message(source[slice(*message)], entry, state)
-            except _AmbiguousMapBoundary:
-                data["partial"] = True
+            body = source[slice(*message)]
+            if _map_legacy_agent_error(body, turn, entry, state):
+                turn.update(action="error", rationale=FINISHED_AGENT_ERROR)
             else:
-                turn.update(action="message", message=reply)
+                try:
+                    reply = _map_discussion_message(body, entry, state)
+                except _AmbiguousMapBoundary:
+                    data["partial"] = True
+                else:
+                    turn.update(action="message", message=reply)
         if feedback[0] != feedback[1]:
             turn["feedback"] = source[slice(*feedback)]
     _map_finding_events(data, state, turns)
     data["turns"] = turns
     if ("dry_run" not in state and not state.get("duet_version")
             and data["status"] in (FINISHED_CONVERGED, FINISHED_CONVERGED_AFTER_FORCE)
-            and not _map_proven_legacy_agreement(entries, turns)):
+            and not _map_proven_legacy_agreement(entries, turns, state)):
         data.update(status="unconfirmed", reason="unconfirmed", partial=True)
 
 
@@ -11264,7 +11326,7 @@ def _read_run_map(run_dir: pathlib.Path) -> dict:
             "task": _map_text(state.get("task"), TASK_MAX_CHARS),
             "reason": "dry_run" if simulated else reason, "status": "simulated" if simulated else reason,
             "pair": "unknown", "audit": "unknown", "open": {}, "baseline": [], "turns": [],
-            "partial": reason == "incomplete" or source is None}
+            "partial": reason == "incomplete" or source is None or (not source and bool(entries))}
     if debate:
         decision = _parse_map_record(report, "decision.json") if report is not None else None
         _map_debate(data, state, entries, agents, source, decision)
@@ -11296,6 +11358,8 @@ def _offer_run_map(cfg: DuetConfig, state: dict) -> None:
     if not isinstance(transcript, str):
         return
     run_dir = pathlib.Path(transcript).parent
+    with contextlib.suppress(OSError, ValueError):
+        sys.stdout.flush()
     with contextlib.suppress(OSError, UnicodeError):
         print(f"[duet] Want a private link to the discussion map? duet --map {shlex.quote(str(run_dir))}",
               file=sys.stderr)

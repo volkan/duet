@@ -59,6 +59,18 @@ class TestRunMap(unittest.TestCase):
             (self.run / "transcript.md").write_text(transcript, encoding="utf-8")
         return state_path
 
+    def write_discussion_run(self, agents, replies, *, feedback=(), **settings):
+        cfg = duet.DuetConfig(cwd=self.root, runs_dir=self.root / "writer-runs", agents=agents,
+                              max_turns=1, metrics_enabled=False, **settings)
+        with mock.patch.object(duet, "call_agent", side_effect=replies), \
+                mock.patch.object(duet, "_register_run_in_home_index"), \
+                mock.patch.object(duet.signal, "signal"), \
+                mock.patch.object(duet.sys.stdin, "isatty", return_value=bool(feedback)), \
+                mock.patch("builtins.input", side_effect=[*feedback, ""]), \
+                contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            state = duet.run_duet(cfg)
+        return Path(state["transcript_path"]).parent
+
     def discussion(self, *, task="Review the saved fixture", message="A recorded reply", **state):
         history = [{"turn": 1, "agent": "partner", "len_chars": len(message),
                     "session_id": PRIVATE_MARKER}]
@@ -200,7 +212,7 @@ class TestRunMap(unittest.TestCase):
                             reply += "\n\n" + opening + "Proposed code."
                         result = self.saved_worktree_reply(reply, summary + "\n+" + PRIVATE_MARKER,
                                                            measured=measured)
-                        if measured or (fenced and not opening):
+                        if measured or fenced:
                             self.assertEqual(result["turns"][0]["message"], reply)
                             self.assertFalse(result["partial"])
                         else:
@@ -221,6 +233,11 @@ class TestRunMap(unittest.TestCase):
         self.assertEqual(result["turns"][0]["message"], reply)
         self.assertFalse(result["partial"])
         self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+        sole_unclosed = reply + "\n\n```text\nProposed code."
+        result = self.saved_worktree_reply(sole_unclosed, summary + "\n\n### untracked file contents\n" + preview)
+        self.assertEqual(result["turns"][0]["message"], sole_unclosed)
+        self.assertFalse(result["partial"])
+        self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
         with mock.patch.object(duet, "git_diff_summary", return_value=summary):
             quoted = duet.append_worktree_diff("Earlier output.", worktree, "review-worktree")
         unclosed = quoted + "\n\n" + reply + "\n\n````python\nProposed code."
@@ -238,6 +255,56 @@ class TestRunMap(unittest.TestCase):
                 else:
                     self.assertNotIn("message", result["turns"][0])
                     self.assertTrue(result["partial"])
+
+    def test_writer_records_worktree_boundary_without_metrics_and_survives_normalization(self):
+        worktree = self.root / "wt"
+        worktree.mkdir()
+        git_summary = "### git status\r\n M src.py\r\n\r\n### diffstat\r\n1 file changed\r\n\r\n### diff\r\n"
+        with mock.patch.object(duet, "git_diff_summary", return_value="### git status\n M src.py\n"
+                               "\n### diffstat\n1 file changed\n\n### diff\n+sample"):
+            quoted = duet.append_worktree_diff("Earlier output.", worktree, "review-worktree")
+        reply = quoted + "\r\n\r\nKeep this recommendation. 🙂\r\n\r\n```text\r\nProposed code."
+        for feedback in ((), ("Check it again.",)):
+            with self.subTest(feedback=feedback):
+                agents = [duet.Agent(**AGENTS[0]), duet.Agent(**AGENTS[1], cwd_override=worktree)]
+                with mock.patch.object(duet, "_setup_run_worktree", return_value=(worktree, "review-worktree")), \
+                        mock.patch.object(duet, "git_diff_summary", return_value=git_summary + PRIVATE_MARKER):
+                    run = self.write_discussion_run(agents, [reply, "Checked."], feedback=feedback,
+                                                    task="Review code.", worktree_path=worktree)
+                state = json.loads((run / "state.json").read_text())
+                original = (run / "transcript.md").read_bytes()
+                self.assertIn(PRIVATE_MARKER.encode(), original)
+                self.assertEqual(b"\r\n" in original, not feedback)
+                self.assertGreater(state["history"][0]["worktree_handoff_chars"], 0)
+                self.assertEqual(state["history"][0]["metrics"], {})
+                self.assertNotIn("Keep this recommendation", json.dumps(state))
+                result = duet._read_run_map(run)
+                expected = reply.replace("\r\n", "\n") if feedback else reply
+                self.assertEqual(result["turns"][0]["message"], expected)
+                self.assertFalse(result["partial"])
+                self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+
+    def test_writer_distinguishes_kickoff_and_session_seed_without_metrics(self):
+        for origin, settings, replies in (
+            ("kickoff", {"kickoff": "Check the proposed change."}, ["Current reply."]),
+            ("session", {}, [PRIVATE_MARKER, "Current reply."]),
+        ):
+            with self.subTest(origin=origin):
+                agents = [duet.Agent(**AGENTS[0], session_id="existing-session-marker"),
+                          duet.Agent(**AGENTS[1])]
+                run = self.write_discussion_run(agents, replies, **settings)
+                state_path = run / "state.json"
+                state = json.loads(state_path.read_text())
+                self.assertEqual(state["seed_origin"], origin)
+                self.assertNotIn(PRIVATE_MARKER, json.dumps(state))
+                result = duet._read_run_map(run)
+                self.assertEqual(result["task"], settings.get("kickoff", ""))
+                self.assertEqual(result["turns"][0]["message"], "Current reply.")
+                self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
+                self.assertNotIn("existing-session-marker", json.dumps(result))
+                del state["seed_origin"]
+                state_path.write_text(json.dumps(state), encoding="utf-8")
+                self.assertEqual(duet._read_run_map(run)["task"], "")
 
     def test_real_verification_footer_preserves_earlier_quoted_markers(self):
         quoted = (
@@ -430,7 +497,7 @@ class TestRunMap(unittest.TestCase):
         self.assertEqual(result["reason"], "dry_run")
         self.assertEqual(result["turns"], [])
 
-    def legacy_preview_archive(self, sessions, *, quoted=False):
+    def legacy_preview_archive(self, sessions, *, quoted=False, bare_sentinel=False):
         seed = "Check the possibility of rain."
         state, _ = self.discussion(task=seed, finished_reason="converged")
         agents = [dict(peer, session_id=sid) for peer, sid in zip(AGENTS, sessions)]
@@ -438,9 +505,10 @@ class TestRunMap(unittest.TestCase):
         source = section("lead", "reviewer", "seed", seed)
         chars = len(seed)
         for turn, peer in enumerate(reversed(agents), 1):
-            reply = (f"[dry-run {peer['backend']}/{peer['name']}] received {chars} chars\n"
-                     "LGTM rationale: dry-run accepted the harness path and has no real "
-                     "agent output to review.\n<<<LGTM>>>")
+            reply = f"[dry-run {peer['backend']}/{peer['name']}] received {chars} chars\n"
+            if not bare_sentinel:
+                reply += "LGTM rationale: dry-run accepted the harness path and has no real agent output to review.\n"
+            reply += "<<<LGTM>>>"
             if quoted:
                 reply += "\n\nThe example above is a literal quote."
             source += section(peer["name"], peer["role"], "agent", reply)
@@ -450,12 +518,15 @@ class TestRunMap(unittest.TestCase):
         return state, source
 
     def test_legacy_mock_agreement_is_displayed_only_as_a_simulation(self):
-        for sessions in (
-            ["dry-claude-lead-1787700000", "dry-codex-partner-1787700001"],
-            ["existing-claude-session", "existing-codex-session"],
+        for bare_sentinel, sessions in (
+            (False, ["dry-claude-lead-1787700000", "dry-codex-partner-1787700001"]),
+            (False, ["existing-claude-session", "existing-codex-session"]),
+            (False, ["dry-claude-1787700000", "dry-codex-1787700001"]),
+            (True, ["dry-claude-1787700000", "dry-codex-1787700001"]),
+            (True, ["existing-claude-session", "existing-codex-session"]),
         ):
-            with self.subTest(sessions=sessions):
-                state, source = self.legacy_preview_archive(sessions)
+            with self.subTest(sessions=sessions, bare_sentinel=bare_sentinel):
+                state, source = self.legacy_preview_archive(sessions, bare_sentinel=bare_sentinel)
                 self.save(state, source)
                 result = duet._read_run_map(self.run)
                 self.assertEqual((result["status"], result["reason"], result["turns"]),
@@ -465,17 +536,21 @@ class TestRunMap(unittest.TestCase):
                                  "converged")
 
     def test_legacy_mock_agreement_without_transcript_needs_matching_synthetic_sessions(self):
-        sessions = ["dry-claude-lead-1787700000", "dry-codex-partner-1787700001"]
-        state, _ = self.legacy_preview_archive(sessions)
-        self.save(state)
-        result = duet._read_run_map(self.run)
-        self.assertEqual((result["status"], result["reason"], result["partial"]),
-                         ("simulated", "dry_run", True))
-        state["history"][0]["session_id"] = "dry-codex-somebody-1787700001"
-        self.save(state)
-        result = duet._read_run_map(self.run)
-        self.assertEqual((result["status"], result["reason"], result["partial"]),
-                         ("unconfirmed", "unconfirmed", True))
+        for sessions in (
+            ["dry-claude-1787700000", "dry-codex-1787700001"],
+            ["dry-claude-lead-1787700000", "dry-codex-partner-1787700001"],
+        ):
+            with self.subTest(sessions=sessions):
+                state, _ = self.legacy_preview_archive(sessions)
+                self.save(state)
+                result = duet._read_run_map(self.run)
+                self.assertEqual((result["status"], result["reason"], result["partial"]),
+                                 ("simulated", "dry_run", True))
+                state["history"][0]["session_id"] = "dry-codex-somebody-1787700001"
+                self.save(state)
+                result = duet._read_run_map(self.run)
+                self.assertEqual((result["status"], result["reason"], result["partial"]),
+                                 ("unconfirmed", "unconfirmed", True))
 
     def test_legacy_reused_sessions_without_usable_transcript_do_not_establish_agreement(self):
         state, source = self.legacy_preview_archive(["existing-claude-session", "existing-codex-session"])
@@ -511,6 +586,23 @@ class TestRunMap(unittest.TestCase):
         self.assertEqual(result["status"], "converged")
         self.assertEqual(len(result["turns"]), 2)
         self.assertIn("The example above is a literal quote.", result["turns"][-1]["message"])
+
+    def test_early_error_and_forced_timeout_do_not_expose_diagnostics(self):
+        first = "[duet] AGENT ERROR: codex exited 1\nstderr:\n" + PRIVATE_MARKER
+        timed_out = "[duet] AGENT ERROR: claude exited 124\nstderr:\n" + PRIVATE_MARKER
+        timed_out += "\n[duet] TIMEOUT after 60s"
+        quoted = "The old run had this example:\n\n```text\n"
+        quoted += "[duet] AGENT ERROR: codex exited 1\nstderr:\nexample\n```\n\nTry a new check."
+        state, source = self.discussion(message=first, finished_reason="forced_continuation")
+        for index, who, role, reply in ((2, "lead", "reviewer", timed_out), (3, "partner", "coder", quoted)):
+            state["history"].append({"turn": index, "agent": who, "len_chars": len(reply), "forced": True})
+            source += f"\n## human — force-feedback (next: {who})\n\nTry again.\n"
+            source += section(who, role, "forced", reply)
+        self.save(state, source)
+        result = duet._read_run_map(self.run)
+        self.assertEqual([turn["action"] for turn in result["turns"]], ["error", "error", "message"])
+        self.assertEqual(result["turns"][-1]["message"], quoted)
+        self.assertNotIn(PRIVATE_MARKER, json.dumps(result))
 
     def test_map_is_standalone(self):
         conflicts = [
@@ -645,6 +737,42 @@ class TestRunMap(unittest.TestCase):
                     self.assertIn(f"duet --map {shlex.quote(str(run))}", errors.getvalue())
                 publish.assert_not_called()
         self.assertFalse(self.maps.exists())
+
+    def test_map_offer_follows_buffered_run_completion_and_report(self):
+        source = """
+import sys
+from unittest import mock
+
+import duet
+
+debate = sys.argv[1] == "debate"
+state = {
+    "phase": "finished",
+    "finished_reason": "audit_rejected" if debate else "max_turns",
+    "history": [{"turn": 1}],
+    "transcript_path": sys.argv[2],
+}
+
+def finish(_cfg):
+    print("Run done.")
+    return state
+
+with mock.patch.object(duet, "run_duet", side_effect=finish), \\
+        mock.patch.object(duet, "_announce_finding_report", side_effect=lambda _: print("Finding report.")):
+    raise SystemExit(duet._launch(mock.Mock(debate=debate, dry_run=False)))
+"""
+        transcript = self.run / "transcript.md"
+        offer = f"[duet] Want a private link to the discussion map? duet --map {shlex.quote(str(self.run))}"
+        for mode, code, prior in (("discussion", 0, ["Run done.", "Finding report."]),
+                                   ("debate", 1, ["Run done."])):
+            with self.subTest(mode=mode):
+                result = subprocess.run(
+                    [sys.executable, "-E", "-B", "-c", source, mode, str(transcript)],
+                    cwd=DUET.parent, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, code, result.stdout)
+                self.assertEqual(result.stdout.splitlines(), [*prior, offer])
 
 
 class TestDebateRunMap(test_debate.DebateCase):
