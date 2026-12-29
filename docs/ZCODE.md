@@ -11,6 +11,7 @@ Install the [shared skill](INSTALLATION.md#shared-skill). In ZCode, type
 and say whether you want [findings only](USAGE.md#review-only)
 or [fixes](../README.md#review-and-fix).
 For extra config keys, give ZCode a [local reference](INSTALLATION.md#custom-launches).
+Ask for an [offline discussion map](USAGE.md#after-a-run-finishes) after a run or for a saved run.
 
 ZCode can start [a decision debate](USAGE.md#debate-a-decision) as the host.
 Choose `claude`, `codex` or `agy` as peers.

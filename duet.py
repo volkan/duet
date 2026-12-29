@@ -10312,6 +10312,578 @@ def _print_feedback_summary(summary: dict) -> None:
         print("  Feedback is self-reported usefulness, not verified correctness.")
 
 
+# ---------- offline discussion maps ----------
+
+_MAP_ARTIFACT_LIMIT = 16 * 1024 * 1024
+_MAP_HISTORY_LIMIT = 1000
+_MAP_WHITESPACE = re.compile(r"\s*\Z")
+
+
+class _RunMapError(ValueError):
+    def __init__(self, message: str, exit_code: int = 3) -> None:
+        super().__init__(message)
+        self.exit_code = exit_code
+
+
+def _map_run_dir(value: str) -> pathlib.Path:
+    if _RUN_ID_RE.fullmatch(value):
+        candidates = _bare_stop_run_candidates(value)
+        if len(candidates) > 1:
+            raise _RunMapError("run ID is ambiguous; give an explicit run directory", 2)
+        if candidates:
+            return candidates[0]
+        raise _RunMapError("run ID was not found")
+    return pathlib.Path(value).expanduser().resolve(strict=True)
+
+
+def _read_map_artifact(directory: int, name: str, *, optional: bool = False) -> Optional[str]:
+    try:
+        info = os.stat(name, dir_fd=directory, follow_symlinks=False)
+    except FileNotFoundError:
+        if optional:
+            return None
+        raise _RunMapError(f"{name} is missing") from None
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    if not stat.S_ISREG(info.st_mode):
+        raise _RunMapError(f"{name} must be a regular file")
+    with os.fdopen(os.open(name, flags, dir_fd=directory), "rb") as handle:
+        opened = os.fstat(handle.fileno())
+        if not stat.S_ISREG(opened.st_mode):
+            raise _RunMapError(f"{name} must be a regular file")
+        if opened.st_size > _MAP_ARTIFACT_LIMIT:
+            raise _RunMapError(f"{name} exceeds the 16 MiB limit")
+        content = handle.read(_MAP_ARTIFACT_LIMIT + 1)
+    if len(content) > _MAP_ARTIFACT_LIMIT:
+        raise _RunMapError(f"{name} exceeds the 16 MiB limit")
+    try:
+        return content.decode("utf-8")
+    except UnicodeError:
+        raise _RunMapError(f"{name} is not valid UTF-8") from None
+
+
+def _parse_map_record(source: str, name: str) -> dict:
+    try:
+        record = json.loads(source, object_pairs_hook=_unique_json_fields)
+    except (ValueError, RecursionError):
+        raise _RunMapError(f"{name} is not a valid JSON record") from None
+    if not isinstance(record, dict):
+        raise _RunMapError(f"{name} is not a valid JSON record")
+    return record
+
+
+def _map_directory_fd(path, stack: contextlib.ExitStack, parent: Optional[int] = None) -> int:
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    stack.callback(os.close, fd)
+    return fd
+
+
+def _open_map_directory(path, stack: contextlib.ExitStack, *, parent: Optional[int] = None,
+                        private: bool = False) -> int:
+    if parent is not None:
+        with contextlib.suppress(FileExistsError):
+            os.mkdir(path, mode=0o700, dir_fd=parent)
+    fd = _map_directory_fd(path, stack, parent)
+    info = os.fstat(fd)
+    if info.st_uid != os.geteuid() or info.st_mode & (0o077 if private else 0o022):
+        raise _RunMapError("map directory or its parent has unsafe ownership or permissions")
+    return fd
+
+
+def _publish_run_map(html: str) -> str:
+    home = _duet_home().absolute()
+    with contextlib.ExitStack() as stack:
+        parent = _open_map_directory(home.parent, stack)
+        duet = _open_map_directory(home.name, stack, parent=parent)
+        maps = _open_map_directory("maps", stack, parent=duet, private=True)
+        name = f"discussion-{uuid.uuid4().hex}.html"
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(name, flags, 0o600, dir_fd=maps)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(html)
+        except (OSError, UnicodeError):
+            with contextlib.suppress(OSError):
+                os.unlink(name, dir_fd=maps)
+            raise
+    return (home / "maps" / name).as_uri()
+
+
+def _map_reason(value: object, *, default: str = "unknown") -> str:
+    return value if isinstance(value, str) and value in FINISHED_REASONS else default
+
+
+def _map_text(value: object, limit: int) -> str:
+    if not isinstance(value, str) or len(value) > limit:
+        return ""
+    try:
+        value.encode("utf-8")
+    except UnicodeError:
+        return ""
+    return value
+
+
+def _map_agents(state: dict) -> dict:
+    agents = {}
+    for agent in [*state["agents"], state.get("auditor")]:
+        if not isinstance(agent, dict):
+            continue
+        name = _map_text(agent.get("name"), 128)
+        if not name or any(char in name for char in "\r\n\0"):
+            continue
+        if name in agents:
+            raise _RunMapError("state.json repeats a speaker name")
+        role = _map_text(agent.get("role"), 128)
+        backend = agent.get("backend")
+        agents[name] = (
+            role if not any(char in role for char in "\r\n\0") else "",
+            backend if isinstance(backend, str) and backend in SUPPORTED_BACKENDS else "",
+        )
+    return agents
+
+
+def _map_history(state: dict, agents: dict, debate: bool) -> list:
+    entries = []
+    for entry in state["history"]:
+        if not isinstance(entry, dict):
+            raise _RunMapError("state.json contains invalid turn records")
+        kind = entry.get("kind")
+        if kind is not None and not isinstance(kind, str):
+            raise _RunMapError("state.json contains an invalid turn kind")
+        if not debate and kind in _NON_LOOP_HISTORY_KINDS:
+            continue
+        turn = _finding_turn(entry.get("turn"))
+        who = entry.get("agent")
+        if turn != len(entries) + 1 or not isinstance(who, str) or who not in agents:
+            raise _RunMapError("state.json contains invalid turn order or speakers")
+        if debate and who not in _DEBATE_SLOTS:
+            raise _RunMapError("state.json contains invalid debate speakers")
+        entries.append(entry)
+    return entries
+
+
+def _map_turn(entry: dict, agents: dict) -> dict:
+    who = entry["agent"]
+    turn = {"n": entry["turn"], "who": who, "backend": agents[who][1], "action": "unknown"}
+    if entry.get("finished_reason") is not None:
+        reason = _map_reason(entry["finished_reason"])
+        turn.update(action="stopped" if reason == FINISHED_FORCE_STOP else "error",
+                    rationale=reason)
+    if entry.get("forced") is True:
+        turn["forced"] = True
+    return turn
+
+
+def _map_transcript_heading(name: str, role: str, kind: str) -> str:
+    return f"\n## {name} ({role}) — {kind}\n\n"
+
+
+def _map_feedback_heading(who: str) -> str:
+    return f"\n## human — force-feedback (next: {who})\n\n"
+
+
+def _map_discussion_part(source: str, offset: int, entry: dict, role: str
+                         ) -> tuple[int, tuple[int, int], tuple[int, int]]:
+    who = entry["agent"]
+    forced = entry.get("forced") is True
+    feedback = (0, 0)
+    if forced:
+        header = _map_feedback_heading(who)
+        if not source.startswith(header, offset):
+            raise _RunMapError("missing force feedback boundary")
+        offset += len(header)
+        end = source.find("\n", offset)
+        if end < 0:
+            raise _RunMapError("missing force feedback ending")
+        feedback = (offset, end)
+        offset = end + 1
+    heading = _map_transcript_heading(who, role, "forced" if forced else "agent")
+    size = _finding_turn(entry.get("len_chars"))
+    if size is None or not source.startswith(heading, offset):
+        raise _RunMapError("missing discussion turn boundary")
+    start = offset + len(heading)
+    end = start + size
+    if not source.startswith("\n", end):
+        raise _RunMapError("missing discussion turn ending")
+    return end + 1, (start, end), feedback
+
+
+def _map_discussion_refusal(source: str, offset: int, entry: dict, agents: dict) -> bool:
+    who, label, error = (entry.get(key) for key in ("agent", "turn_label", "error"))
+    if not all(isinstance(value, str) for value in (who, label, error)) or who not in agents:
+        return False
+    if entry.get("forced") is True:
+        feedback = _map_feedback_heading(who)
+        if not source.startswith(feedback, offset):
+            return False
+        end = source.find("\n", offset + len(feedback))
+        if end < 0:
+            return False
+        offset = end + 1
+    role, backend = agents[who]
+    refusal = (
+        _map_transcript_heading(who, role, FINISHED_SETUP_ERROR)
+        + f"[duet] SETUP ERROR: turn {label} failed for {who} ({backend}/{role})\n"
+        + f"[duet] finished_reason: setup_error\n[duet] error: {error}\n"
+    )
+    return len(source) == offset + len(refusal) and source.startswith(refusal, offset)
+
+
+def _map_discussion_tail(source: str, offset: int, state: dict, agents: dict) -> bool:
+    if _MAP_WHITESPACE.match(source, offset):
+        return True
+    reason = state.get("finished_reason")
+    if reason == FINISHED_REVISION_CHANGED:
+        changed = "\n[duet] candidate revision changed after approval.\n"
+        if len(source) == offset + len(changed) and source.startswith(changed, offset):
+            return True
+        unconfirmed = "\n[duet] could not confirm the final candidate revision. Cause: "
+        return (len(source) - offset <= len(unconfirmed) + ERROR_SUMMARY_MAX_CHARS + 1
+                and source.startswith(unconfirmed, offset)
+                and "\n## " not in source[offset:])
+    if reason == FINISHED_SETUP_ERROR:
+        last = state["history"][-1]
+        if last.get("kind") == _RESUME_REFUSED_KIND:
+            return _map_discussion_refusal(source, offset, last, agents)
+    return False
+
+
+def _map_discussion_chain(source: str, offset: int, entries: list, agents: dict, state: dict
+                          ) -> Optional[list]:
+    parts = []
+    try:
+        for entry in entries:
+            offset, message, feedback = _map_discussion_part(source, offset, entry, agents[entry["agent"]][0])
+            parts.append((message, feedback))
+    except _RunMapError:
+        return None
+    return parts if _map_discussion_tail(source, offset, state, agents) else None
+
+
+def _map_discussion_parts(source: str, entries: list, agents: dict, state: dict
+                          ) -> Optional[list]:
+    if not entries:
+        return []
+    if not agents or not source:
+        return None
+    lead = next(iter(agents))
+    seed = _map_transcript_heading(lead, agents[lead][0], "seed")
+    if not source.startswith(seed):
+        return None
+    first = entries[0]
+    who = first["agent"]
+    header = (_map_feedback_heading(who) if first.get("forced") is True
+              else _map_transcript_heading(who, agents[who][0], "agent"))
+    offset = len(seed)
+    task = state.get("task")
+    if isinstance(task, str):
+        for value in (task, _kickoff_output_brief(task, "Original kickoff command output")):
+            if source.startswith(value + "\n" + header, offset):
+                return _map_discussion_chain(source, offset + len(value) + 1, entries, agents, state)
+    found = None
+    # Older seeds can come from kickoff or session extraction without a stored length.
+    # Require a unique chain of recorded turn lengths through the end of the transcript.
+    for _ in range(_MAP_HISTORY_LIMIT):
+        start = source.find(header, offset)
+        if start < 0:
+            return found
+        offset = start + len(header)
+        parts = _map_discussion_chain(source, start, entries, agents, state)
+        if parts is not None:
+            if found is not None:
+                return None
+            found = parts
+    return None
+
+
+_MAP_REPLY_APPENDIX = re.compile(
+    r"\n\n(?:\[duet verify (?:passed|failed)\]|\[duet\] (?:convergence proposal ignored:|"
+    r"note:|git diff failed:)|---\n#### worktree changes \()"
+)
+
+
+def _map_discussion_message(message: str) -> str:
+    appendix = _MAP_REPLY_APPENDIX.search(message)
+    return (message[:appendix.start()] if appendix else message).rstrip()
+
+
+def _map_finding_events(data: dict, state: dict, turns: list) -> None:
+    report = build_finding_report(state)
+    slots = _finding_slot_map(state)
+    current = {(slots.get(t["who"]), t["n"]): t for t in turns if t["action"] != "error"}
+    baseline = {}
+    for event in report["events"]:
+        slot, n = event["slot"], event["turn"]
+        if event["inherited"]:
+            turn = baseline.setdefault((slot, n), {
+                "n": n, "who": slot, "backend": "", "action": "assess", "inherited": True,
+            })
+        else:
+            turn = current.get((slot, n))
+        if turn is not None:
+            turn["action"] = "assess"
+            turn.setdefault("items", []).append({key: event[key] for key in
+                                                ("id", "claim", "disposition", "objection", "evidence")})
+    data["baseline"] = list(baseline.values())
+    if report["available"] or report["enabled"]:
+        data["type"] = "review"
+    data["partial"] |= report["truncated"]
+
+
+def _map_discussion(data: dict, state: dict, entries: list, agents: dict, source: str) -> None:
+    if state.get("finding_reports") is True:
+        data["type"] = "review"
+    if data["status"] == "simulated":
+        return
+    parts = _map_discussion_parts(source, entries, agents, state)
+    data["partial"] |= parts is None
+    turns = [_map_turn(entry, agents) for entry in entries]
+    for turn, (message, feedback) in zip(turns, parts or []):
+        if turn["action"] == "unknown":
+            turn.update(action="message", message=_map_discussion_message(source[slice(*message)]))
+        if feedback[0] != feedback[1]:
+            turn["feedback"] = source[slice(*feedback)]
+    _map_finding_events(data, state, turns)
+    data["turns"] = turns
+
+
+_MAP_DEBATE_ACTIONS = {
+    "proposer": {"propose", "answer", "revise", "approve", "defer"},
+    "challenger": {"challenge", "approve", "defer"},
+    "auditor": {"approve", "reject"},
+}
+_MAP_REVISION_RE = re.compile(r"[0-9a-f]{64}")
+_MAP_DEBATE_FENCE = re.compile(r"(`{3,})text\n")
+
+
+def _map_debate_turns(entries: list, agents: dict, reason: str) -> tuple[list, Optional[str]]:
+    turns = []
+    version = 0
+    revision = None
+    for entry in entries:
+        turn = _map_turn(entry, agents)
+        who = turn["who"]
+        action = entry.get("action")
+        if action is None:
+            if turn["action"] == "unknown" and reason == FINISHED_FORCE_STOP:
+                turn["action"] = "stopped"
+        else:
+            if (turn["action"] != "unknown" or not isinstance(action, str)
+                    or action not in _MAP_DEBATE_ACTIONS[who]):
+                raise _RunMapError("state.json contains invalid debate actions")
+            recorded = entry.get("revision")
+            if action in ("propose", "revise"):
+                if not isinstance(recorded, str) or not _MAP_REVISION_RE.fullmatch(recorded):
+                    raise _RunMapError("state.json contains an invalid proposal revision")
+                version += 1
+            elif recorded != revision:
+                raise _RunMapError("state.json changes the revision without a proposal")
+            revision = recorded
+            turn.update(action=action, v=version)
+            if action == "approve":
+                turn["unconfirmed"] = (who == "auditor" or revision is None
+                                       or entry.get("approval_revision") != revision)
+        turns.append(turn)
+    return turns, revision
+
+
+def _map_debate_reply(source: str, offset: int, entry: dict, role: str) -> tuple[int, str]:
+    heading = _map_transcript_heading(entry["agent"], role, "agent")
+    if not source.startswith(heading, offset):
+        raise _RunMapError("missing debate turn boundary")
+    fence = _MAP_DEBATE_FENCE.match(source, offset + len(heading))
+    size = _finding_turn(entry.get("len_chars"))
+    if not fence or size is None:
+        raise _RunMapError("missing debate reply length or fence")
+    ending = "\n" + fence[1] + "\n"
+    end = fence.end() + size
+    if not source.startswith(ending, end):
+        raise _RunMapError("missing debate reply ending")
+    return end + len(ending), source[fence.end():end]
+
+
+def _map_replay_debate(source: str, task: str, entries: list, agents: dict
+                       ) -> tuple[_Decision, list]:
+    seed = _map_transcript_heading("duet", "task", "seed") + _finding_code(task) + "\n"
+    if not source.startswith(seed):
+        raise _RunMapError("transcript.md does not match the recorded debate task")
+    offset = len(seed)
+    position = _Decision()
+    details = []
+    for entry in entries:
+        who = entry["agent"]
+        role = agents[who][0]
+        action = entry.get("action")
+        if action is None:
+            if source.startswith(_map_transcript_heading(who, role, "agent"), offset):
+                offset, _ = _map_debate_reply(source, offset, entry, role)
+            details.append({})
+            continue
+        offset, raw = _map_debate_reply(source, offset, entry, role)
+        reply = _parse_decision_reply(raw, who, position)
+        position, _ = _advance_decision(task, position, who, reply)
+        if reply["action"] != action or position.revision != entry.get("revision"):
+            raise _RunMapError("transcript.md does not match the recorded debate turns")
+        fields = ("candidate", "test", "blockers", "answers", "resolved", "rationale", "evidence")
+        details.append({key: reply[key] for key in fields if key in reply})
+    tail = source[offset:]
+    if tail.strip() and not tail.startswith(("\n## duet (error) — error\n\n",
+                                             "\n## duet (stop) — stop\n\n")):
+        raise _RunMapError("unrecognized debate transcript ending")
+    return position, details
+
+
+def _map_debate_pair(entries: list, revision: Optional[str]) -> bool:
+    peers = [entry for entry in entries if entry["agent"] != "auditor"]
+    return _has_approval_pair(peers) and all(
+        entry.get("action") == "approve" and entry.get("approval_revision") == revision
+        for entry in peers[-2:]
+    )
+
+
+def _map_debate_status(data: dict, decision: dict, entries: list, revision: Optional[str],
+                       auditor: bool) -> None:
+    peer_calls = _loop_turn_count(entries)
+    audit_calls = len(entries) - peer_calls
+    paired = _map_debate_pair(entries, revision)
+    reason = data["reason"]
+    status = ("simulated" if reason == "dry_run" else
+              "agreed" if reason == FINISHED_DEBATE_AGREED else "unresolved")
+    if audit_calls:
+        audit = {FINISHED_DEBATE_AGREED: "approved",
+                 FINISHED_AUDIT_REJECTED: "rejected"}.get(reason, "failed")
+    else:
+        audit = "not_run" if auditor else "not_requested"
+    pair = "agreed" if paired else "unresolved"
+    expected = {"kind": "duet.decision", "outcome": status, "pair": pair, "audit": audit,
+                "finished_reason": reason, "revision": revision}
+    counts = {"schema_version": 1, "peer_calls": peer_calls, "audit_calls": audit_calls}
+    if (any(decision.get(key) != value for key, value in expected.items())
+            or any(type(decision.get(key)) is not int or decision[key] != value
+                   for key, value in counts.items())):
+        raise _RunMapError("decision.json does not match the recorded debate")
+    _validate_map_audit(entries, audit_calls, auditor, paired, audit, status)
+    if audit in {"approved", "rejected"}:
+        action = "approve" if audit == "approved" else "reject"
+        if entries[-1].get("action") != action:
+            raise _RunMapError("decision.json reports an inconsistent audit result")
+        data["turns"][-1]["unconfirmed"] = False
+    data.update(status=status, audit=audit, pair=pair)
+
+
+def _validate_map_audit(entries: list, audit_calls: int, auditor: bool, paired: bool,
+                        audit: str, status: str) -> None:
+    if (audit_calls != (1 if entries and entries[-1]["agent"] == "auditor" else 0)
+            or (audit_calls and (not auditor or not paired))
+            or (status == "agreed" and (not paired or audit not in {"approved", "not_requested"}))):
+        raise _RunMapError("decision.json reports an inconsistent debate result")
+
+
+def _map_decision_summary(data: dict, decision: dict, revision: Optional[str],
+                           replay: Optional[_Decision]) -> None:
+    candidate = decision.get("candidate")
+    open_blockers = decision.get("open_blockers")
+    if not isinstance(open_blockers, dict):
+        raise _RunMapError("decision.json contains invalid open objections")
+    if open_blockers:
+        _validate_decision_fields(decision, "open_blockers")
+    if candidate is not None:
+        _validate_decision_fields(decision, "candidate", _DECISION_FIELDS)
+        if _decision_revision(data["task"], candidate) != revision:
+            raise _RunMapError("decision.json contains an inconsistent proposal")
+    elif revision is not None:
+        raise _RunMapError("decision.json lacks the recorded proposal")
+    if replay is not None:
+        if candidate != replay.candidate or open_blockers != replay.blockers:
+            raise _RunMapError("decision.json does not match the transcript")
+    elif candidate is not None:
+        proposal = next(turn for turn in reversed(data["turns"])
+                        if turn["action"] in ("propose", "revise"))
+        proposal["candidate"] = candidate
+    data["open"] = open_blockers
+
+
+def _map_debate(data: dict, state: dict, entries: list, agents: dict,
+                source: Optional[str], decision: Optional[dict]) -> None:
+    data["type"] = "debate"
+    data["status"] = "simulated" if data["reason"] == "dry_run" else "unknown"
+    data["turns"], revision = _map_debate_turns(entries, agents, data["reason"])
+    replay = None
+    if source is not None:
+        try:
+            replay, details = _map_replay_debate(source, data["task"], entries, agents)
+        except (ValueError, KeyError, TypeError, RecursionError):
+            pass
+        else:
+            for turn, detail in zip(data["turns"], details):
+                turn.update(detail)
+    data["partial"] |= replay is None or decision is None
+    if replay is not None:
+        data["open"] = replay.blockers
+    if decision is not None:
+        _map_debate_status(data, decision, entries, revision, "auditor" in agents)
+        try:
+            _map_decision_summary(data, decision, revision, replay)
+        except _InvalidDecision:
+            raise _RunMapError("decision.json contains invalid proposal or objection fields") from None
+
+
+def _read_run_map(run_dir: pathlib.Path) -> dict:
+    with contextlib.ExitStack() as stack:
+        fd = _map_directory_fd(run_dir, stack)
+        state = _parse_map_record(_read_map_artifact(fd, "state.json"), "state.json")
+        history, agents = state.get("history"), state.get("agents")
+        if not isinstance(history, list) or not isinstance(agents, list) or len(agents) != 2:
+            raise _RunMapError("state.json lacks the recorded turn history or two peer records")
+        if len(history) > _MAP_HISTORY_LIMIT:
+            raise _RunMapError("state.json exceeds the 1,000 entry limit")
+        source = _read_map_artifact(fd, "transcript.md", optional=True)
+        debate = state.get("mode") == "debate"
+        report = _read_map_artifact(fd, "decision.json", optional=True) if debate else None
+    reason = _map_reason(state.get("finished_reason"), default="incomplete")
+    simulated = state.get("dry_run") is True or reason == "dry_run"
+    data = {"id": _map_text(run_dir.name, 255), "type": "discussion",
+            "task": _map_text(state.get("task"), TASK_MAX_CHARS),
+            "reason": reason, "status": "simulated" if simulated else reason,
+            "pair": "unknown", "audit": "unknown", "open": {}, "baseline": [], "turns": [],
+            "partial": reason == "incomplete" or source is None}
+    agents = _map_agents(state)
+    entries = _map_history(state, agents, debate)
+    if debate:
+        decision = _parse_map_record(report, "decision.json") if report is not None else None
+        _map_debate(data, state, entries, agents, source, decision)
+    else:
+        _map_discussion(data, state, entries, agents, source or "")
+    return data
+
+
+def _write_run_map(value: str) -> int:
+    try:
+        data = _read_run_map(_map_run_dir(value))
+        uri = _publish_run_map(_render_discussion_map(data))
+    except _RunMapError as error:
+        print(f"[duet] map: {error}", file=sys.stderr)
+        return error.exit_code
+    except (OSError, ValueError, RuntimeError):
+        print("[duet] map: could not read the run or write a private map", file=sys.stderr)
+        return 3
+    print(uri)
+    return 0
+
+
+def _offer_run_map(cfg: DuetConfig, state: dict) -> None:
+    if cfg.dry_run or state.get("dry_run") is True or state.get("phase") != "finished":
+        return
+    if not _loop_turn_count(state.get("history", [])):
+        return
+    transcript = state.get("transcript_path")
+    if not isinstance(transcript, str):
+        return
+    run_dir = pathlib.Path(transcript).parent
+    with contextlib.suppress(OSError, UnicodeError):
+        print(f"[duet] Want a private link to the discussion map? duet --map {shlex.quote(str(run_dir))}",
+              file=sys.stderr)
+
+
 def _add_finding_arguments(parser: argparse.ArgumentParser) -> None:
     toggles = parser.add_mutually_exclusive_group()
     toggles.add_argument("--finding-reports", action="store_true", default=None,
@@ -10374,6 +10946,10 @@ def _maybe_handle_findings(args: argparse.Namespace,
 
 
 def _add_control_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--map", metavar="RUN_DIR_OR_ID",
+        help="write a private, offline discussion map for one saved run and print its file URI",
+    )
     parser.add_argument(
         "--continue", metavar="RUN_DIR_OR_ID", dest="continue_run",
         help="start a new run from an existing run's state.json: restore "
@@ -11175,11 +11751,1225 @@ def _warn_missing_backends(cfg: DuetConfig) -> None:
             )
 
 
+_DISCUSSION_MAP_PAGE = r"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-{SCRIPT_HASH}'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'; object-src 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Duet · Discussion map</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink: #172e32; --muted: #52696e; --line: #d7e3de; --teal: #10695e;
+  --pale: #dff1ea; --paper: #fff; --board: #f7faf7;
+  --side: 254px; --gutter: clamp(20px, 3.2vw, 56px);
+  --mono: ui-monospace, Menlo, Consolas, monospace;
+  color: var(--ink); background: var(--paper);
+  font: 15px/1.5 system-ui, sans-serif;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body, h1, h2, h3, p { margin: 0 }
+body { overflow-wrap: anywhere }
+button, input, select { font: inherit; color: inherit; min-width: 0 }
+button { cursor: pointer; border: 0; background: none; text-align: inherit; padding: 0 }
+button:disabled { opacity: .46; cursor: default }
+button:not(:disabled), summary { touch-action: manipulation }
+button:hover:not(:disabled), summary:hover { color: var(--teal) }
+:focus-visible { outline: 3px solid #337db3; outline-offset: 3px }
+h1 { font: 500 clamp(28px, 3.1vw, 45px)/1.08 Georgia, serif; max-width: 34ch }
+h2 { font-size: 21px; line-height: 1.3 }
+h3 { font-size: 15px; line-height: 1.4 }
+section, article, .node, .stack { min-width: 0 }
+.row { display: flex; align-items: center; gap: 9px; flex-wrap: wrap }
+.icon { width: 16px; height: 16px; flex: none }
+.icon-label { display: inline-flex; align-items: center; gap: 6px }
+.between { justify-content: space-between }
+.meta { font-size: 13px; color: var(--muted) }
+.mono { font: 12px var(--mono) }
+.eyebrow { color: var(--tone, var(--muted)); font-size: 11px; font-weight: 700;
+  letter-spacing: .10em; text-transform: uppercase }
+.badge { display: inline-block; padding: 5px 11px; border-radius: 20px; font-size: 12px;
+  font-weight: 650; color: var(--tone, var(--muted)); background: var(--wash, #eef2ef) }
+.btn { min-height: 34px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 9px;
+  background: white; font-size: 13px; font-weight: 650 }
+.btn:hover:not(:disabled) { background: var(--board) }
+.text-button { color: var(--teal); font-weight: 650; font-size: 13px; padding-block: 6px }
+.text-button:hover { text-decoration: underline }
+.copy { white-space: pre-wrap; color: #344f53; font-size: 14px; line-height: 1.57 }
+[data-tone="blue"] { --tone: #254f99; --edge: #afc5ed; --wash: #eef4ff; --link: #7a9cd6 }
+[data-tone="gold"] { --tone: #824400; --edge: #e8bc83; --wash: #fff3df; --link: #c78837 }
+[data-tone="teal"] { --tone: #086657; --edge: #9acfbf; --wash: #daf2e9; --link: #56a893 }
+[data-tone="violet"] { --tone: #604695; --edge: #c8b9e8; --wash: #f3edfd; --link: #a48bc9 }
+[data-tone="rose"] { --tone: #8e333a; --edge: #e6aeb2; --wash: #ffeff0; --link: #ca8190 }
+#rail { position: fixed; inset: 0 auto 0 0; width: var(--side); display: flex; flex-direction: column;
+  background: #f4f7f5; border-right: 1px solid var(--line); padding: 24px 16px 16px }
+#rail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap }
+#rail-toggle { display: none }
+#rail-body { display: flex; flex: 1; min-height: 0; flex-direction: column }
+.brand { padding: 0 7px; font-size: 31px; font-weight: 800; letter-spacing: -.05em; line-height: 1 }
+.brand svg { flex: none }
+.brand b { color: #368b79 }
+#search-label { display: block; margin: 23px 4px 5px; font-weight: 650; font-size: 13px }
+#search { width: 100%; padding: 8px 11px; border: 1px solid var(--line); border-radius: 9px;
+  background: white; font-size: 13px }
+#rail-heading { margin: 22px 4px 8px }
+#timeline { overflow: auto; overscroll-behavior: contain; padding: 3px }
+.rail-item { display: block; width: 100%; padding: 9px 10px; margin-bottom: 4px;
+  border-radius: 9px; font-size: 13px; font-weight: 650 }
+.rail-item small { color: var(--muted); display: block; margin-top: 2px; font-weight: 400 }
+.rail-item:hover, .rail-item[aria-current="true"] { background: #d8eee4; color: var(--teal) }
+#local { color: var(--muted); padding: 12px 4px 0; margin-top: auto; font-size: 12px }
+main { margin-left: var(--side); padding: 0 var(--gutter) 24px; max-width: 1840px }
+#top { padding: 18px 0; min-height: 63px }
+#top strong { color: var(--ink) }
+.lang { display: inline-flex; gap: 2px; padding: 3px; border-radius: 9px; background: #edf3ef }
+.lang button { padding: 5px 9px; border-radius: 7px; font-size: 12px; min-height: 28px }
+.lang button[aria-pressed="true"] { background: #fff; box-shadow: 0 1px 3px #1e383020; font-weight: 700 }
+#heading { margin: 10px 0 17px }
+#heading .row { align-items: start }
+#heading .badge { margin-top: 6px }
+#task { max-width: 80ch }
+#task .disclosure { border: 0; padding: 0; margin-top: 7px }
+#task .copy { margin-top: 7px }
+#warn { color: #774717; background: #fff3dc; padding: 10px 13px; border-radius: 8px;
+  font-size: 13px; margin: 12px 0 }
+#switcher { margin-bottom: 18px; border-bottom: 1px solid var(--line) }
+#views { gap: clamp(10px, 2vw, 25px) }
+#views button { border-bottom: 2px solid transparent; padding: 11px 1px; min-height: 44px;
+  font-size: 14px; font-weight: 650; color: var(--muted) }
+#views button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal) }
+#switcher .meta { padding-block: 6px }
+#agreement .pair-result { color: var(--teal); font-weight: 600 }
+#agreement span + span::before { content: "·"; margin-inline-end: 8px; color: var(--muted) }
+#finding-filter { margin-bottom: 12px }
+#finding-select { max-width: min(100%, 495px); padding: 6px 9px; border: 1px solid var(--line);
+  border-radius: 8px; background: white; font-size: 13px }
+#finding-label { font-size: 13px; font-weight: 650 }
+#finding-meta { color: var(--muted); font-size: 12px }
+#board { border: 1px solid var(--line); border-radius: 17px; overflow: hidden }
+#graph { position: relative; display: grid; align-items: center; gap: clamp(19px, 3.2vw, 50px);
+  grid-template-columns: repeat(var(--columns, 4), minmax(0, 1fr)); min-height: 285px;
+  padding: clamp(17px, 2.4vw, 34px); background: radial-gradient(#c9dcd4 1px, transparent 1px) var(--board);
+  background-size: 17px 17px }
+#links { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none }
+.stack { display: grid; gap: 23px; align-content: center }
+.node { position: relative; padding: 13px; border: 1px solid var(--edge, var(--line));
+  border-radius: 14px; background: #fff; box-shadow: 0 2px 6px #18352e12; min-height: 98px }
+.node:hover:not(:disabled) { background: var(--wash, var(--board)) }
+.node[aria-pressed="true"] { background: var(--wash, var(--pale)); outline: 2px solid var(--tone, var(--teal));
+  outline-offset: 0; box-shadow: 0 0 0 5px var(--edge, var(--line)) }
+.node[aria-pressed="true"]:focus-visible { outline: 3px solid #337db3; outline-offset: 4px }
+.node .row { justify-content: space-between; gap: 4px }
+.node strong, .node small { display: block; margin-top: 7px }
+.node strong { font-size: 15px; line-height: 1.4 }
+.node small { color: var(--muted); font-size: 12px }
+#toolbar { border-top: 1px solid var(--line); padding: 10px 13px }
+#play { color: var(--teal); background: var(--pale); border: 0 }
+#steps { flex: 1; justify-content: center; gap: 0; min-width: 0 }
+.step { display: grid; place-items: center; position: relative; flex: 1; min-height: 40px;
+  min-width: 29px; max-width: 80px; text-align: center; font: 11px var(--mono); color: var(--muted) }
+.step:not(:last-child)::after, .step:not(:first-child)::before { content: ""; position: absolute;
+  width: 50%; top: 50%; border-top: 1px solid var(--line) }
+.step::after { right: 0 }
+.step::before { left: 0 }
+.step span { position: relative; z-index: 1; padding: 5px 6px; border: 1px solid var(--line);
+  border-radius: 20px; background: white }
+.step[aria-pressed="true"] span { background: var(--teal); color: white; border-color: var(--teal);
+  box-shadow: 0 0 0 3px var(--pale) }
+#detail { padding: 19px 2px 2px }
+#detail-heading .eyebrow { margin-bottom: 6px }
+.detail-grid, .compare { display: grid; gap: 16px; margin: 14px 0;
+  grid-template-columns: repeat(var(--columns, 3), minmax(0, 1fr)) }
+.detail-grid article { border-inline-start: 2px solid var(--edge, var(--line)); padding-inline-start: 12px }
+.detail-grid h3 { color: var(--tone, var(--ink)); margin-bottom: 5px }
+.compare { --columns: 2 }
+.box { border: 1px solid var(--line); border-radius: 12px; padding: 13px;
+  background: var(--wash, white) }
+.disclosure { margin-top: 12px; border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px }
+summary { cursor: pointer; font-size: 14px; font-weight: 650; color: var(--teal) }
+.field { overflow-wrap: anywhere; margin-top: 12px }
+.field .eyebrow { margin-bottom: 4px }
+.turn { position: relative; display: grid; grid-template-columns: max-content minmax(0, 1fr);
+  gap: 13px; padding: 0 0 22px }
+.turn::before { content: ""; position: absolute; inset: 39px auto 4px 16px; border-left: 1px solid var(--line) }
+.turn:last-child::before { display: none }
+.pin { min-width: 33px; height: 33px; padding: 8px 5px; border-radius: 20px; text-align: center;
+  background: var(--wash, #edf3f0); color: var(--tone, var(--teal)) }
+#results { margin-bottom: 15px }
+#page-controls { margin-top: 12px }
+.empty { color: var(--muted); padding: 18px 0 }
+#graph .empty { grid-column: 1 / -1 }
+#graph:has(.empty) { min-height: 0 }
+#objections { margin-top: 21px }
+footer { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line) }
+mark { color: inherit; border-radius: 3px }
+mark.removed { background: #ffe4dc; color: #81362b; text-decoration: line-through }
+mark.added { background: #c5ebdc; color: #075548; font-weight: 650 }
+.dialog { border: 0; border-radius: 16px; color: var(--ink); width: min(670px, calc(100% - 24px));
+  max-height: 86vh; padding: clamp(15px, 3vw, 27px); overscroll-behavior: contain }
+.dialog::backdrop { background: #142c3377 }
+@media (max-width: 1100px) {
+  :root { --side: 211px; --gutter: 22px }
+  #graph { gap: 23px }
+}
+@media (max-width: 900px) {
+  #rail { position: static; width: auto; padding: 10px var(--gutter); border: 0;
+    border-bottom: 1px solid var(--line); gap: 0 }
+  #rail-toggle { display: inline-flex }
+  #rail:not(.expanded) #rail-body { display: none }
+  .brand { font-size: 26px; padding: 0 }
+  .brand svg { width: 26px; height: 26px }
+  #rail-heading { margin-top: 12px }
+  #timeline { max-height: 130px }
+  #local { display: none }
+  #search-label { margin-top: 10px }
+  main { margin-left: 0 }
+}
+@media (max-width: 650px) {
+  :root { --gutter: 15px }
+  #top { min-height: 55px; padding: 12px 0 }
+  #heading { margin: 8px 0 14px }
+  #views { gap: 10px }
+  #views button { font-size: 13px; gap: 4px }
+  #views .icon { width: 13px; height: 13px }
+  #graph { display: flex; flex-direction: column; align-items: stretch; min-height: 0; gap: 24px }
+  .stack { gap: 10px }
+  .node { min-height: 76px }
+  .node strong { font-size: 14px }
+  #steps { order: 3; flex-basis: 100% }
+  .compare, .detail-grid { grid-template-columns: minmax(0, 1fr) }
+  #detail-heading { gap: 7px }
+}
+@media print {
+  #rail, #top, #switcher, #toolbar, .btn, .text-button { display: none !important }
+  main { padding: 0; margin: 0 }
+  #board, .box, .turn { break-inside: avoid }
+  * { print-color-adjust: exact }
+}
+@media (max-width: 365px) { #views .icon { display: none } }
+</style>
+</head>
+<body>
+<aside id="rail">
+  <div id="rail-head">
+    <div class="brand row">
+      <svg width="31" height="31" viewBox="0 0 34 34" fill="none" aria-hidden="true">
+        <path d="M5 22V12a8 8 0 0 1 16 0v9a4 4 0 0 1-8 0V12" stroke="#146c63" stroke-width="5.6" stroke-linecap="round"/>
+        <path d="M29 12v10a8 8 0 0 1-16 0v-9a4 4 0 0 1 8 0v9" stroke="#4aa691" stroke-width="5.6" stroke-linecap="round"/>
+        <path d="M5 22V12a8 8 0 0 1 16 0v5" stroke="#146c63" stroke-width="5.6" stroke-linecap="round"/>
+      </svg><span>duet<b>.</b></span>
+    </div>
+    <button id="rail-toggle" class="btn icon-label" type="button" aria-controls="rail-body"
+      aria-expanded="false" data-label="timeline" data-icon="timeline">Run timeline</button>
+  </div>
+  <div id="rail-body">
+    <label id="search-label" for="search" data-label="search">Search conversation</label>
+    <input id="search" type="search" autocomplete="off" spellcheck="false">
+    <h2 class="eyebrow" id="rail-heading" data-label="timeline">Run timeline</h2>
+    <nav id="timeline" aria-labelledby="rail-heading"></nav>
+    <p id="local" data-label="local">Local file · No network access</p>
+  </div>
+</aside>
+<main>
+  <header id="top" class="row between">
+    <div id="meta" class="row meta"></div>
+    <div class="lang">
+      <button type="button" data-lang="en" aria-pressed="true" aria-label="English">EN</button>
+      <button type="button" data-lang="tr" aria-pressed="false" aria-label="Türkçe" lang="tr">TR</button>
+    </div>
+  </header>
+  <section id="heading" aria-labelledby="title">
+    <div class="row between"><h1 id="title"></h1><span id="status" class="badge"></span></div>
+    <div id="task"></div>
+    <p id="warn" data-label="partial" hidden></p>
+  </section>
+  <div id="switcher" class="row between">
+    <nav id="views" class="row">
+      <button type="button" class="icon-label" data-view="map" data-label="map" data-icon="map"
+        aria-controls="map" aria-pressed="true">Mind map</button>
+      <button type="button" class="icon-label" data-view="changes" data-label="changes" data-icon="changes"
+        aria-controls="changes" aria-pressed="false">What changed</button>
+      <button type="button" class="icon-label" data-view="conversation" data-label="conversation" data-icon="conversation"
+        aria-controls="conversation" aria-pressed="false">Conversation</button>
+    </nav>
+    <div id="agreement" class="row meta"></div>
+  </div>
+  <div id="map">
+    <div id="finding-filter" class="row" hidden>
+      <label id="finding-label" for="finding-select" data-label="followFinding">Follow a finding</label>
+      <select id="finding-select"></select>
+      <span id="finding-meta" role="status"></span>
+      <button type="button" id="finding-history" class="text-button" data-label="findingHistory" hidden></button>
+    </div>
+    <div id="board">
+      <div id="graph"></div>
+      <div id="toolbar" class="row between">
+        <button type="button" class="btn" id="play"></button>
+        <div id="steps" class="row"></div>
+        <div class="row">
+          <button type="button" class="btn" id="prev">‹</button>
+          <span id="position" class="mono" role="status" aria-atomic="true"></span>
+          <button type="button" class="btn" id="next">›</button>
+        </div>
+      </div>
+    </div>
+    <section id="detail" aria-labelledby="detail-title"></section>
+  </div>
+  <section id="changes" hidden></section>
+  <section id="conversation" hidden>
+    <p id="results" class="meta" role="status"></p>
+    <div id="messages"></div>
+    <div class="row between" id="page-controls" hidden>
+      <button type="button" class="btn" id="page-prev" data-label="previousPage"></button>
+      <span class="mono" id="page-count"></span>
+      <button type="button" class="btn" id="page-next" data-label="nextPage"></button>
+    </div>
+  </section>
+  <section id="objections" class="box" hidden></section>
+  <footer class="meta" data-label="privacy">Keep this file private. It contains saved discussion text.</footer>
+</main>
+<dialog id="source" class="dialog" aria-labelledby="source-title">
+  <div class="row between"><h2 id="source-title"></h2><button class="btn" id="close" type="button" data-label="close">Close</button></div>
+  <div id="source-content"></div>
+</dialog>
+<noscript>Enable JavaScript to view this offline discussion map.</noscript>
+<script type="application/json" id="data">{DATA}</script>
+"""
+
+_DISCUSSION_MAP_SCRIPT = r"""
+(() => {
+'use strict';
+const labels = {
+  search: 'Search conversation|Konuşmada ara', timeline: 'Run timeline|Kayıt sırası',
+  local: 'Local file · No network access|Yerel dosya · Ağ erişimi yok',
+  map: 'Mind map|Zihin haritası', changes: 'What changed|Ne değişti?',
+  conversation: 'Conversation|Konuşma', debate: 'Decision debate|Karar tartışması',
+  review: 'Review|İnceleme', discussion: 'Discussion|Konuşma',
+  privacy: 'Keep this file private. It contains saved discussion text.|Bu dosyayı paylaşmayın. Dosya, kayıtlı konuşma metnini içerir.',
+  partial: 'Only part of this run is available.|Bu kaydın yalnızca bir bölümü var.',
+  propose: 'Proposal|Öneri', revise: 'Revision|Değişiklik', challenge: 'Challenge|İtiraz',
+  answer: 'Answer|Yanıt', approve: 'Approval|Onay', reject: 'Rejection|Ret',
+  defer: 'Deferred|Ertelendi', assess: 'Assessment|Değerlendirme', message: 'Reply|Yanıt',
+  error: 'Failed call|Başarısız çağrı', stopped: 'Stopped|Durduruldu',
+  record: 'Saved result|Kayıtlı sonuç', unknown: 'Unknown|Bilinmiyor',
+  lead: 'Lead|Birinci taraf', partner: 'Partner|İkinci taraf',
+  proposer: 'Proposer|Öneren', challenger: 'Challenger|Sorgulayan', auditor: 'Auditor|Denetçi',
+  reviewer: 'Reviewer|İnceleyen', coder: 'Coder|Geliştirici', audit: 'Audit|Denetim',
+  claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot',
+  opencode: 'OpenCode', agy: 'Antigravity', zcode: 'ZCode',
+  unresolved: 'Unresolved|Sonuçsuz', agreed: 'Agreed|Uzlaşıldı', simulated: 'Preview|Önizleme',
+  converged: 'Converged|Uzlaşıldı', converged_after_force: 'Converged after feedback|Geri bildirimle uzlaşıldı',
+  incomplete: 'Incomplete|Eksik', not_run: 'Audit did not run|Denetim yapılmadı',
+  not_requested: 'No audit requested|Denetim istenmedi', failed: 'Audit failed|Denetim başarısız',
+  approved: 'Audit approved|Denetçi onayladı', rejected: 'Audit rejected|Denetçi reddetti',
+  audit_rejected: 'Audit rejected|Denetçi reddetti', debate_agreed: 'Debate agreed|Tartışmada uzlaşıldı',
+  insufficient_evidence: 'Insufficient evidence|Yetersiz kanıt', invalid_response: 'Invalid response|Geçersiz yanıt',
+  stalemate: 'Stalemate|Çıkmaz', max_turns: 'Turn limit reached|Tur sınırına ulaşıldı',
+  revision_changed: 'Candidate changed|Aday değişti', timeout: 'Timed out|Zaman aşımı',
+  force_stop: 'Stopped|Durduruldu', forced_continuation: 'Forced continuation|Zorunlu devam',
+  kickoff_error: 'Kickoff failed|Başlangıç başarısız', setup_error: 'Setup failed|Kurulum başarısız',
+  agent_error: 'Agent error|Ajan hatası', dry_run: 'Preview|Önizleme',
+  pairAgreed: 'Peers agreed|Taraflar uzlaştı', pairUnresolved: 'No pair agreement|Taraflar uzlaşmadı',
+  auditUnknown: 'Audit status unknown|Denetim durumu bilinmiyor',
+  pairOnly: 'Pair agreement|Tarafların uzlaşması', unconfirmed: 'Unconfirmed|Doğrulanmadı',
+  supported: 'Supported|Destekleniyor', refuted: 'Refuted|Çürütüldü',
+  turn: 'Turn|Tur', version: 'Version|Sürüm', task: 'Original task|İlk görev',
+  count: 'Recorded turns|Kayıtlı turlar', replay: 'Replay|Oynat', pause: 'Pause|Duraklat',
+  previous: 'Previous turn|Önceki tur', next: 'Next turn|Sonraki tur',
+  previousPage: 'Previous page|Önceki sayfa', nextPage: 'Next page|Sonraki sayfa',
+  noTurns: 'No recorded turns in this run.|Bu kayıtta tur yok.',
+  noMatches: 'No matching turns.|Eşleşen tur yok.', matches: 'Matching turns|Eşleşen turlar',
+  noCurrentAssessments: 'This finding has assessments from an earlier run.|Bu bulgunun önceki kayıttan değerlendirmeleri var.',
+  noText: 'No text was available for this turn.|Bu tur için metin yok.',
+  noChanges: 'No comparable proposals or recorded findings.|Karşılaştırılacak öneri veya kayıtlı bulgu yok.',
+  adjacentReplies: 'Compare replies from consecutive recorded turns.|Ardışık kayıtlı turlardaki yanıtları karşılaştır.',
+  noAdjacentReplies: 'No consecutive turns have recorded replies.|Ardışık turlarda kayıtlı yanıt yok.',
+  findingHistory: 'Finding history|Bulgu geçmişi', earlier: 'Earlier run|Önceki kayıt',
+  followFinding: 'Follow a finding|Bulgu izle', allTurns: 'All turns|Tüm turlar',
+  earlierCount: 'Earlier assessments|Önceki değerlendirmeler',
+  assessments: 'assessments|değerlendirme', oneAssessment: 'assessment|değerlendirme',
+  versionChanges: 'What changed in version {v}|{v}. sürümde ne değişti?',
+  before: 'Before|Önce', why: 'Recorded reason|Kayıtlı gerekçe', after: 'After|Sonra',
+  rationale: 'Rationale|Gerekçe', source: 'Source|Kaynak', close: 'Close|Kapat',
+  showMap: 'Show on map|Haritada göster', compare: 'Compare versions|Sürümleri karşılaştır',
+  evidence: 'Evidence cited|Sunulan kanıt', objection: 'Objection|İtiraz',
+  openObjections: 'Open objections|Açık itirazlar', closure: 'Resolution|Çözüm',
+  noAnswer: 'No recorded answer.|Kayıtlı yanıt yok.', noClosure: 'No recorded resolution.|Kayıtlı çözüm yok.',
+  feedback: 'Human feedback|Kullanıcı geri bildirimi', forced: 'Forced turn|Zorunlu tur',
+  decision: 'Proposal|Öneri', assumptions: 'Assumptions|Varsayımlar', alternative: 'Alternative|Alternatif',
+  tradeoffs: 'Trade-offs|Ödünleşimler', counterexample: 'Counterexample|Karşı örnek',
+  experiment: 'Proposed test|Önerilen test', flip_condition: 'When to reconsider|Ne zaman yeniden düşünmeli?',
+  question: 'Question|Soru', failure: 'Failure case|Hata örneği', settle: 'Deciding evidence|Belirleyici kanıt',
+  removed: 'Removed|Çıkarılan', added: 'Added|Eklenen',
+};
+const tones = new Map(Object.entries({
+  propose: 'blue', challenge: 'gold', revise: 'teal', answer: 'teal', approve: 'violet',
+  reject: 'rose', defer: 'gold', error: 'rose', assess: 'blue', supported: 'teal', refuted: 'rose',
+  unresolved: 'gold', agreed: 'teal', converged: 'teal', converged_after_force: 'teal',
+}));
+const iconPaths = new Map(Object.entries({
+  timeline: 'M4 5h16M4 12h16M4 19h16',
+  conversation: 'M20 14a3 3 0 0 1-3 3H9l-5 4v-4a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3zM7 8h8M7 12h5',
+  map: 'M8 12H3V7h5zM21 7h-5V2h5zM21 22h-5v-5h5zM8 10h2a3 3 0 0 0 3-3v0a3 3 0 0 1 3-3M8 10h2a3 3 0 0 1 3 3v3a3 3 0 0 0 3 3',
+  changes: 'M3 7h17m-4-4 4 4-4 4M21 17H4m4-4-4 4 4 4',
+  source: 'M14 3H5v18h14V8h-5zM14 3l5 5M8 13h8M8 17h6',
+  propose: 'M9 17c0-3-4-4-4-8a7 7 0 1 1 14 0c0 4-4 5-4 8zM10 21h4',
+  revise: 'M4 16 17 3l4 4L8 20l-5 1zM14 6l4 4M13 20h8',
+  challenge: 'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0M9 9a3 3 0 1 1 4 2.8c-1 .4-1 1-1 2M12 16.8h.01',
+  decide: 'M4 12l5 5L20 6',
+  audit: 'M12 2l8 3v6c0 5-4 9-8 11-4-2-8-6-8-11V5z',
+  error: 'M12 3 2 21h20zM12 9v4m0 3h.01',
+}));
+const branchIcons = new Map(Object.entries({
+  propose: 'propose', revise: 'revise', challenge: 'challenge', unresolved: 'challenge',
+  approve: 'decide', supported: 'decide', reject: 'error', refuted: 'error', error: 'error',
+  assess: 'source',
+}));
+const $ = id => document.getElementById(id);
+const run = JSON.parse($('data').textContent);
+const turns = run.turns;
+const pairs = value => Object.entries(value || {}).filter(([, text]) => typeof text === 'string' && text);
+const pad = number => String(number).padStart(2, '0');
+const join = (...parts) => parts.filter(Boolean).join(' · ');
+const withTone = (element, tone) => { element.dataset.tone = tones.get(tone) || ''; return element; };
+let language = 'en';
+let view = 'map';
+let selected = Math.max(0, turns.findIndex(turn => turn.action === 'revise'));
+let selectedPart = '';
+let findingId = '';
+let timer = 0;
+let page = 0;
+const allIndices = turns.map((_, index) => index);
+let matches = allIndices;
+const pageSize = 12;
+
+function label(key) {
+  if (!Object.prototype.hasOwnProperty.call(labels, key)) return String(key || '');
+  const [en, tr] = labels[key].split('|');
+  return language === 'tr' && tr ? tr : en;
+}
+
+function element(tag, classes, text) {
+  const node = document.createElement(tag);
+  if (classes) node.className = classes;
+  if (text) node.textContent = text;
+  return node;
+}
+
+function button(text, classes, click) {
+  const control = element('button', classes, text);
+  control.type = 'button';
+  control.addEventListener('click', click);
+  return control;
+}
+
+function icon(name) {
+  const graphic = svg('svg');
+  graphic.setAttribute('class', 'icon');
+  graphic.setAttribute('aria-hidden', 'true');
+  graphic.setAttribute('viewBox', '0 0 24 24');
+  graphic.setAttribute('fill', 'none');
+  graphic.setAttribute('stroke', 'currentColor');
+  graphic.setAttribute('stroke-width', '1.8');
+  graphic.setAttribute('stroke-linecap', 'round');
+  graphic.setAttribute('stroke-linejoin', 'round');
+  const path = svg('path');
+  path.setAttribute('d', iconPaths.get(name));
+  graphic.append(path);
+  return graphic;
+}
+
+function copy(text) {
+  const node = element('p', 'copy', text);
+  node.dir = 'auto';
+  return node;
+}
+
+function field(name, text, tone) {
+  const node = withTone(element('div', 'field'), tone);
+  node.append(element('h3', 'eyebrow', name), copy(text));
+  return node;
+}
+
+function disclosure(title) {
+  const node = element('details', 'disclosure');
+  node.append(element('summary', '', title));
+  return node;
+}
+
+function excerpt(value, limit = 94) {
+  const chars = Array.from(value.replace(/\s+/gu, ' ').trim());
+  return chars.length > limit ? chars.slice(0, limit - 1).join('') + '…' : chars.join('');
+}
+
+function atTurn(turn) {
+  return Number.isInteger(turn.n) ? `${label('turn')} ${pad(turn.n)}` : label('record');
+}
+
+function agent(turn) {
+  return join(label(turn.who), label(turn.backend));
+}
+
+function action(turn) {
+  return turn.unconfirmed ? join(label(turn.action), label('unconfirmed')) : label(turn.action);
+}
+
+function titleOf(turn) {
+  return turn.candidate?.decision || turn.test?.question || turn.items?.[0]?.claim ||
+    turn.rationale || turn.message || turn.feedback || action(turn);
+}
+
+function revisionOf(turn) {
+  return Number.isInteger(turn.v) && turn.v > 0 ? `${label('version')} ${turn.v}` : '';
+}
+
+function assessmentCount(count) {
+  return `${count} ${label(count === 1 ? 'oneAssessment' : 'assessments')}`;
+}
+
+const priorProposals = new Map();
+const findings = new Map();
+const objections = new Map();
+const proposals = [];
+for (const [index, turn] of turns.entries()) {
+  if (pairs(turn.candidate).length) {
+    if (proposals.length) priorProposals.set(index, proposals[proposals.length - 1]);
+    proposals.push(index);
+  }
+  for (const key of ['blockers', 'answers', 'resolved']) {
+    for (const [id, text] of pairs(turn[key])) {
+      if (!objections.has(id)) objections.set(id, []);
+      objections.get(id).push({ index, key, text });
+    }
+  }
+}
+for (const [sequence, inherited] of [[run.baseline, true], [turns, false]]) {
+  for (const [index, turn] of sequence.entries()) {
+    for (const item of turn.items || []) {
+      if (!findings.has(item.id)) findings.set(item.id, []);
+      findings.get(item.id).push({ turn, item, inherited, index });
+    }
+  }
+}
+
+function activeIndices() {
+  if (!findingId) return allIndices;
+  return findings.get(findingId).filter(entry => !entry.inherited).map(entry => entry.index);
+}
+
+function branchNodes(turn, index) {
+  if (turn.items?.length) {
+    const item = turn.items.find(entry => entry.id === findingId);
+    if (item) return [{
+      index, part: item.id, name: label(item.disposition), tone: item.disposition,
+      title: item.claim, meta: agent(turn),
+    }];
+    return [{
+      index, part: '', name: action(turn), tone: turn.action,
+      title: turn.items.length === 1 ? turn.items[0].claim : assessmentCount(turn.items.length),
+      meta: agent(turn),
+    }];
+  }
+  const branches = pairs(turn.blockers);
+  if (branches.length) {
+    return branches.map(([id, title]) => ({
+      index, part: id, name: action(turn), tone: turn.action, title, meta: agent(turn),
+    }));
+  }
+  return [{
+    index, part: '', name: turn.who === 'auditor' ? label('audit') : action(turn),
+    tone: turn.unconfirmed ? '' : turn.action, title: titleOf(turn),
+    meta: join(revisionOf(turn), agent(turn), turn.who === 'auditor' ? action(turn) : ''),
+  }];
+}
+
+function mapGroups() {
+  if (run.type !== 'debate') return activeIndices().map(index => branchNodes(turns[index], index));
+  const groups = [];
+  const end = turns.findIndex(turn => turn.who === 'auditor');
+  const peerEnd = end < 0 ? turns.length : end;
+  for (let index = 0; index < turns.length; index++) {
+    const turn = turns[index];
+    const next = turns[index + 1];
+    const confirmedPair = run.pair === 'agreed' && index + 2 === peerEnd &&
+      turn.action === 'approve' && next?.action === 'approve' && turn.who !== next.who &&
+      turn.v > 0 && turn.v === next.v && !turn.unconfirmed && !next.unconfirmed;
+    if (confirmedPair) {
+      groups.push([{
+        index, end: index + 1, part: '', name: label('pairOnly'), tone: 'approve',
+        title: label('pairAgreed'), meta: join(revisionOf(turn), agent(turn), agent(next)),
+      }]);
+      index++;
+    } else if (index === peerEnd && groups[groups.length - 1]?.[0].end === index - 1) {
+      groups[groups.length - 1].push({ ...branchNodes(turn, index)[0], down: true });
+    } else {
+      groups.push(branchNodes(turn, index));
+    }
+  }
+  return groups;
+}
+
+function mapNode(node) {
+  const turn = turns[node.index];
+  const number = node.part || (node.end === undefined ? pad(turn.n) : `${pad(turn.n)}–${pad(turns[node.end].n)}`);
+  const control = withTone(button('', 'node', () => {
+    const index = node.end === undefined || selected === node.end ? node.index : node.end;
+    select(index, node.part, true);
+  }), node.tone);
+  control.setAttribute('aria-pressed', String(selected >= node.index && selected <= (node.end ?? node.index) &&
+    selectedPart === node.part));
+  if (timer && node.index > selected) control.disabled = true;
+  const top = element('span', 'row');
+  const name = element('span', 'eyebrow icon-label', node.name);
+  name.prepend(icon(turn.who === 'auditor' ? 'audit' : branchIcons.get(node.tone) || 'conversation'));
+  top.append(name, element('span', 'mono', number));
+  control.append(top, element('strong', '', excerpt(node.title)), element('small', '', node.meta));
+  return control;
+}
+
+const svgNamespace = 'http://www.w3.org/2000/svg';
+const svg = tag => document.createElementNS(svgNamespace, tag);
+const narrow = matchMedia('(max-width: 650px)');
+let displayed = [];
+
+function curve(a, b, bounds, down) {
+  const from = a.control.getBoundingClientRect();
+  const to = b.control.getBoundingClientRect();
+  const x = (down ? from.left + from.width / 2 : from.right) - bounds.left;
+  const y = (down ? from.bottom : from.top + from.height / 2) - bounds.top;
+  const u = (down ? to.left + to.width / 2 : to.left) - bounds.left;
+  const v = (down ? to.top : to.top + to.height / 2) - bounds.top;
+  const dx = down ? 0 : (u - x) / 2;
+  const dy = down ? (v - y) / 2 : 0;
+  const path = svg('path');
+  path.setAttribute('d', `M${x} ${y} C${x + dx} ${y + dy} ${u - dx} ${v - dy} ${u} ${v}`);
+  path.setAttribute('fill', 'none');
+  path.setAttribute('stroke', getComputedStyle(b.control).getPropertyValue('--link').trim() || '#abbeb8');
+  path.setAttribute('stroke-width', '2');
+  if (timer && b.index > selected) path.setAttribute('opacity', '.3');
+  return path;
+}
+
+function draw() {
+  const lines = $('links');
+  if (!lines || view !== 'map') return;
+  const bounds = $('graph').getBoundingClientRect();
+  const vertical = narrow.matches;
+  const paths = [];
+  for (const [index, group] of displayed.entries()) {
+    const previous = displayed[index - 1]?.filter(node => !node.down) || [];
+    for (const [branch, node] of group.entries()) {
+      if (node.down) {
+        paths.push(curve(group[branch - 1], node, bounds, true));
+      } else {
+        const linked = previous.filter(other => other.part && other.part === node.part);
+        const origins = linked.length ? linked : previous.length === 1 || group.length === 1 ? previous : [];
+        paths.push(...origins.map(other => curve(other, node, bounds, vertical)));
+      }
+    }
+  }
+  lines.replaceChildren(...paths);
+}
+
+function renderGraph() {
+  const graph = $('graph');
+  const groups = mapGroups();
+  $('toolbar').hidden = !groups.length;
+  if (!groups.length) {
+    graph.replaceChildren(element('p', 'empty', label(findingId ? 'noCurrentAssessments' : 'noTurns')));
+    return;
+  }
+  const spot = groups.findIndex(group => group.some(node => selected >= node.index && selected <= (node.end ?? node.index)));
+  if (!groups[spot].some(node => node.part === selectedPart && selected >= node.index && selected <= (node.end ?? node.index))) {
+    selectedPart = groups[spot].find(node => selected >= node.index && selected <= (node.end ?? node.index)).part;
+  }
+  const columns = narrow.matches ? 3 : 4;
+  const first = Math.max(0, Math.min(spot - Math.floor(columns / 2), groups.length - columns));
+  const visible = groups.slice(first, first + columns);
+  const lines = svg('svg');
+  lines.id = 'links';
+  lines.setAttribute('aria-hidden', 'true');
+  graph.replaceChildren(lines);
+  graph.style.setProperty('--columns', String(visible.length));
+  displayed = visible.map(group => {
+    const stack = element('div', 'stack');
+    graph.append(stack);
+    return group.map(node => {
+      const control = mapNode(node);
+      stack.append(control);
+      return { ...node, control };
+    });
+  });
+  draw();
+}
+
+function toolbar() {
+  const indices = activeIndices();
+  const position = indices.indexOf(selected);
+  $('play').textContent = timer ? `Ⅱ ${label('pause')}` : `▷ ${label('replay')}`;
+  $('play').disabled = indices.length < 2;
+  $('position').textContent = `${pad(position + 1)} / ${pad(indices.length)}`;
+  $('prev').disabled = position <= 0;
+  $('next').disabled = position + 1 >= indices.length;
+  const start = Math.max(0, Math.min(position - 3, indices.length - 7));
+  $('steps').replaceChildren(...indices.slice(start, start + 7).map(index => {
+    const turn = turns[index];
+    const control = button('', 'step', () => select(index, findingId, true));
+    control.setAttribute('aria-label', join(atTurn(turn), action(turn)));
+    control.setAttribute('aria-pressed', String(index === selected));
+    control.append(element('span', '', pad(turn.n)));
+    return control;
+  }));
+}
+
+function findingFields(item) {
+  const content = [field(join(item.id, label(item.disposition)), item.claim, item.disposition)];
+  if (item.objection) content.push(field(label('objection'), item.objection, 'challenge'));
+  if (item.evidence?.length) content.push(field(label('evidence'), item.evidence.join('\n')));
+  return content;
+}
+
+function recorded(turn) {
+  const fields = [];
+  for (const key of ['feedback', 'message', 'rationale', 'evidence']) {
+    if (turn[key]) fields.push(field(label(key), turn[key]));
+  }
+  for (const key of ['candidate', 'test']) {
+    for (const [name, text] of pairs(turn[key])) fields.push(field(label(name), text));
+  }
+  for (const [key, name] of [['blockers', 'objection'], ['answers', 'answer'], ['resolved', 'closure']]) {
+    for (const [id, text] of pairs(turn[key])) fields.push(field(join(id, label(name)), text));
+  }
+  for (const item of turn.items || []) fields.push(...findingFields(item));
+  return fields.length ? fields : [element('p', 'empty', label('noText'))];
+}
+
+function source(turn) {
+  $('source-title').textContent = join(atTurn(turn), agent(turn));
+  $('source-content').replaceChildren(...recorded(turn));
+  $('source').showModal();
+}
+
+function detailCard(name, text, tone) {
+  const node = withTone(element('article'), tone);
+  node.append(element('h3', '', name), copy(excerpt(text, 310)));
+  return node;
+}
+
+function selectedDetail(turn, links) {
+  const previous = turns[priorProposals.get(selected)];
+  if (turn.action === 'revise' && turn.candidate && previous?.candidate) {
+    links.prepend(button(label('compare'), 'btn', () => showChanges(`v${selected}`)));
+    const fields = new Set([...Object.keys(previous.candidate), ...Object.keys(turn.candidate)]);
+    const changed = [...fields].filter(key => previous.candidate[key] !== turn.candidate[key]);
+    const key = changed[0] || 'decision';
+    return [
+      detailCard(join(label('before'), label(key)), previous.candidate[key] || '—', 'propose'),
+      detailCard(label('why'), turn.rationale || '—', 'challenge'),
+      detailCard(join(label('after'), label(key)), turn.candidate[key] || '—', 'revise'),
+    ];
+  }
+  const item = turn.items?.find(entry => entry.id === selectedPart);
+  if (item) {
+    const history = findings.get(item.id);
+    const position = history.findIndex(entry => entry.turn === turn && entry.item === item);
+    const prior = history[position - 1];
+    return [
+      prior && detailCard(join(label('before'), prior.inherited ? label('earlier') : atTurn(prior.turn)),
+        join(label(prior.item.disposition), prior.item.claim), prior.item.disposition),
+      detailCard(label('assess'), join(label(item.disposition), item.claim), item.disposition),
+      item.objection && detailCard(label('objection'), item.objection, 'challenge'),
+      item.evidence?.length && detailCard(label('evidence'), item.evidence.join('\n')),
+    ].filter(Boolean);
+  }
+  const objection = turn.blockers?.[selectedPart];
+  if (objection) {
+    const thread = objections.get(selectedPart).filter(entry => entry.index >= selected);
+    const answer = thread.find(entry => entry.key === 'answers');
+    const resolution = thread.find(entry => entry.key === 'resolved');
+    return [detailCard(label('objection'), objection, 'challenge'),
+      detailCard(join(label('answer'), answer && atTurn(turns[answer.index])), answer?.text || label('noAnswer'), 'answer'),
+      detailCard(join(label('closure'), resolution && atTurn(turns[resolution.index])), resolution?.text || label('noClosure'), 'approve')];
+  }
+  const details = [
+    [label('feedback'), turn.feedback, 'propose'], [label('message'), turn.message, turn.action],
+    [label('decision'), turn.candidate?.decision, 'propose'], [label('rationale'), turn.rationale, turn.action],
+    ...pairs(turn.test).map(([name, text]) => [label(name), text, 'challenge']),
+  ];
+  return details.filter(([, text]) => text).map(([name, text, tone]) => detailCard(name, text, tone));
+}
+
+function renderDetail() {
+  const turn = turns[selected];
+  $('detail').hidden = !turn;
+  if (!turn) {
+    $('detail').replaceChildren();
+    return;
+  }
+  const heading = element('div', 'row between');
+  heading.id = 'detail-heading';
+  const context = element('div');
+  context.append(element('p', 'eyebrow', join(atTurn(turn), agent(turn), turn.forced && label('forced'))));
+  const description = turn.action === 'revise' && revisionOf(turn)
+    ? label('versionChanges').replace('{v}', String(turn.v))
+    : join(selectedPart, action(turn), revisionOf(turn));
+  const title = element('h2', '', description);
+  title.id = 'detail-title';
+  context.append(title);
+  const links = element('div', 'row');
+  const sourceButton = button(label('source'), 'btn icon-label', () => source(turn));
+  sourceButton.prepend(icon('source'));
+  links.append(sourceButton);
+  heading.append(context, links);
+  const details = element('div', 'detail-grid');
+  const cards = selectedDetail(turn, links);
+  details.append(...cards);
+  details.style.setProperty('--columns', String(Math.max(1, Math.min(3, cards.length))));
+  $('detail').replaceChildren(heading, details);
+}
+
+function textDiff(before, after) {
+  const left = copy(before || '—');
+  const right = copy(after || '—');
+  if (!before || !after || before.length + after.length > 24000) return [left, right];
+  const a = before.match(/\s+|\S+/gu);
+  const b = after.match(/\s+|\S+/gu);
+  const width = b.length + 1;
+  const size = (a.length + 1) * width;
+  if (size > 1000000) return [left, right];
+  // Bound the longest-common-subsequence table before comparing arbitrary recorded text.
+  const lengths = new Uint16Array(size);
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      const k = i * width + j;
+      lengths[k] = a[i] === b[j] ? 1 + lengths[k + width + 1] : Math.max(lengths[k + width], lengths[k + 1]);
+    }
+  }
+  left.replaceChildren();
+  right.replaceChildren();
+  let i = 0;
+  let j = 0;
+  const append = (node, text, kind) => node.append(text.trim() ? element('mark', kind, text) : text);
+  while (i < a.length || j < b.length) {
+    if (i < a.length && j < b.length && a[i] === b[j]) {
+      left.append(a[i++]);
+      right.append(b[j++]);
+    } else if (j === b.length || (i < a.length && lengths[(i + 1) * width + j] >= lengths[i * width + j + 1])) {
+      append(left, a[i++], 'removed');
+    } else {
+      append(right, b[j++], 'added');
+    }
+  }
+  return [left, right];
+}
+
+function comparisonColumn(title, content, tone) {
+  const box = withTone(element('article', 'box'), tone);
+  box.append(element('h3', 'eyebrow', title), content);
+  return box;
+}
+
+function proposalChanges(previous, turn) {
+  const section = element('div');
+  if (turn.rationale) section.append(field(label('why'), turn.rationale, 'challenge'));
+  const keys = new Set([...Object.keys(previous.candidate), ...Object.keys(turn.candidate)]);
+  for (const key of keys) {
+    const before = previous.candidate[key];
+    const after = turn.candidate[key];
+    if (before === after) continue;
+    section.append(element('h3', 'field', label(key)));
+    const columns = element('div', 'compare');
+    const [left, right] = textDiff(before, after);
+    columns.append(comparisonColumn(label('before'), left, 'propose'),
+      comparisonColumn(label('after'), right, 'revise'));
+    section.append(columns);
+  }
+  return section;
+}
+
+function findingChanges(history) {
+  const section = element('div');
+  for (const { turn, item, inherited, index } of history) {
+    const entry = element('div', 'field');
+    entry.append(element('p', 'meta', join(inherited && label('earlier'), atTurn(turn), agent(turn))));
+    entry.append(...findingFields(item));
+    if (!inherited) entry.append(button(label('showMap'), 'text-button', () => pickFromElsewhere(index, item.id)));
+    section.append(entry);
+  }
+  return section;
+}
+
+function adjacentReplies() {
+  const isReply = turn => ['message', 'assess'].includes(turn.action) && Boolean(turn.message?.trim());
+  const adjacent = [];
+  for (let index = 1; index < turns.length; index++) {
+    const before = turns[index - 1];
+    const after = turns[index];
+    if (Number.isInteger(before.n) && after.n === before.n + 1 && isReply(before) && isReply(after)) {
+      adjacent.push([before, after]);
+    }
+  }
+  return adjacent;
+}
+
+function compareReplies(before, after) {
+  const columns = element('div', 'compare');
+  columns.append(comparisonColumn(join(atTurn(before), agent(before)), copy(before.message), 'propose'),
+    comparisonColumn(join(atTurn(after), agent(after)), copy(after.message), 'revise'));
+  return columns;
+}
+
+function renderChanges(target) {
+  const section = $('changes');
+  section.replaceChildren(element('h2', '', label('changes')));
+  const entries = [];
+  for (const index of proposals) {
+    const previous = turns[priorProposals.get(index)];
+    if (!previous) continue;
+    const turn = turns[index];
+    const node = disclosure(`${revisionOf(previous) || atTurn(previous)} → ${revisionOf(turn) || atTurn(turn)}`);
+    entries.push([node, target === `v${index}`, () => proposalChanges(previous, turn)]);
+  }
+  for (const [id, history] of findings) {
+    const node = disclosure(join(id, excerpt(history[0].item.claim, 150)));
+    entries.push([node, target === id, () => findingChanges(history)]);
+  }
+  if (!entries.length && run.type !== 'debate') {
+    const adjacent = adjacentReplies();
+    if (adjacent.length) section.append(element('p', 'meta field', label('adjacentReplies')));
+    for (const [before, after] of adjacent) {
+      const node = disclosure(`${atTurn(before)} → ${atTurn(after)}`);
+      entries.push([node, false, () => compareReplies(before, after)]);
+    }
+  }
+  if (!entries.length) {
+    section.append(element('p', 'empty', label(run.type === 'debate' ? 'noChanges' : 'noAdjacentReplies')));
+  }
+  for (const [node, open, content] of entries) {
+    node.open = open;
+    if (open) node.append(content());
+    node.addEventListener('toggle', () => {
+      if (node.open && node.children.length === 1) node.append(content());
+    });
+    section.append(node);
+    if (open) node.firstElementChild.focus();
+  }
+}
+
+function updateMatches() {
+  const query = $('search').value.trim().toLocaleLowerCase(language);
+  matches = [];
+  for (const [index, turn] of turns.entries()) {
+    if (!query || searchable(turn).includes(query)) matches.push(index);
+  }
+}
+
+function searchable(turn) {
+  const values = [atTurn(turn), agent(turn), action(turn), turn.forced && label('forced')];
+  for (const key of ['message', 'feedback', 'rationale', 'evidence']) values.push(turn[key]);
+  for (const key of ['candidate', 'test', 'blockers', 'answers', 'resolved']) {
+    for (const [id, text] of pairs(turn[key])) values.push(id, text);
+  }
+  for (const item of turn.items || []) {
+    values.push(item.id, item.claim, item.disposition, label(item.disposition), item.objection, ...(item.evidence || []));
+  }
+  return values.filter(Boolean).join('\n').toLocaleLowerCase(language);
+}
+
+function renderRail() {
+  $('timeline').replaceChildren(...matches.map(index => {
+    const turn = turns[index];
+    const control = button(excerpt(titleOf(turn), 67), 'rail-item', () => {
+      expandRail(false);
+      pickFromElsewhere(index);
+    });
+    control.dataset.index = String(index);
+    control.append(element('small', '', join(atTurn(turn), action(turn), agent(turn))));
+    return control;
+  }));
+  if (!matches.length) $('timeline').append(element('p', 'empty', label(turns.length ? 'noMatches' : 'noTurns')));
+  markCurrentTurn();
+}
+
+function markCurrentTurn() {
+  $('timeline').querySelector('[aria-current]')?.removeAttribute('aria-current');
+  $('timeline').querySelector(`[data-index="${selected}"]`)?.setAttribute('aria-current', 'true');
+}
+
+function conversationTurn(turn, index) {
+  const row = withTone(element('div', 'turn'), turn.action);
+  const article = element('article');
+  const heading = element('div', 'row');
+  heading.append(element('h3', '', join(atTurn(turn), agent(turn))), element('span', 'badge', action(turn)));
+  if (turn.forced) heading.append(element('span', 'badge', label('forced')));
+  article.append(heading, ...recorded(turn));
+  article.append(button(label('showMap'), 'text-button', () => pickFromElsewhere(index)));
+  row.append(element('span', 'pin mono', pad(turn.n)), article);
+  return row;
+}
+
+function renderConversation() {
+  const messages = $('messages');
+  $('results').textContent = `${label($('search').value.trim() ? 'matches' : 'count')} · ${matches.length}`;
+  const total = Math.ceil(matches.length / pageSize);
+  $('page-controls').hidden = total < 2;
+  $('page-count').textContent = `${page + 1} / ${total}`;
+  $('page-prev').disabled = page === 0;
+  $('page-next').disabled = page + 1 >= total;
+  messages.replaceChildren(...matches.slice(page * pageSize, (page + 1) * pageSize)
+    .map(index => conversationTurn(turns[index], index)));
+  if (!matches.length) messages.append(element('p', 'empty', label(turns.length ? 'noMatches' : 'noTurns')));
+}
+
+function agreementResults() {
+  const values = new Map();
+  if (run.type === 'debate' && run.status !== 'simulated') {
+    const pair = { agreed: 'pairAgreed', unresolved: 'pairUnresolved' }[run.pair];
+    if (pair) values.set(label(pair), 'pair-result');
+    values.set(label(!run.audit || run.audit === 'unknown' ? 'auditUnknown' : run.audit), '');
+  } else if (['converged', 'converged_after_force'].includes(run.status)) {
+    values.set(label('pairOnly'), 'pair-result');
+  }
+  if (run.reason && run.reason !== run.status && !['debate_agreed', 'dry_run'].includes(run.reason)) {
+    const reason = label(run.reason);
+    if (!values.has(reason)) values.set(reason, '');
+  }
+  return values;
+}
+
+function findingOptions() {
+  $('finding-filter').hidden = !findings.size;
+  if (!findings.size) return;
+  const option = (id, name) => {
+    const node = element('option', '', name);
+    node.value = id;
+    return node;
+  };
+  $('finding-select').replaceChildren(option('', label('allTurns')),
+    ...Array.from(findings, ([id, history]) =>
+      option(id, join(id, excerpt(history[0].item.claim, 94), assessmentCount(history.length)))));
+}
+
+function renderFindingFilter() {
+  $('finding-history').hidden = !findingId;
+  $('finding-select').value = findingId;
+  const history = findingId ? findings.get(findingId) : [];
+  const earlier = history.filter(entry => entry.inherited).length;
+  $('finding-meta').textContent = history.length
+    ? join(assessmentCount(history.length), earlier && `${label('earlierCount')} ${earlier}`) : '';
+}
+
+function renderHeader() {
+  document.documentElement.lang = language;
+  document.title = `Duet · ${label('map')}`;
+  for (const node of document.querySelectorAll('[data-label]')) {
+    node.textContent = label(node.dataset.label);
+    if (node.dataset.icon) node.prepend(icon(node.dataset.icon));
+  }
+  for (const control of document.querySelectorAll('[data-lang]')) {
+    control.setAttribute('aria-pressed', String(control.dataset.lang === language));
+  }
+  const firstLine = (run.task || '').trim().split(/\r?\n/u)[0].replace(/^#{1,6}\s+/u, '');
+  const title = excerpt(firstLine, 96) || label(run.type);
+  $('meta').replaceChildren(element('strong', '', label(run.type)), element('span', '', run.id),
+    element('span', '', `${label('count')} · ${turns.length}`));
+  $('title').textContent = title;
+  $('status').textContent = label(run.status || 'unknown');
+  withTone($('status'), run.status);
+  $('warn').hidden = !run.partial;
+  const task = $('task');
+  task.replaceChildren();
+  if (run.task && run.task !== title) {
+    const node = disclosure(label('task'));
+    node.append(copy(run.task));
+    task.append(node);
+  }
+  $('agreement').replaceChildren(...Array.from(agreementResults(),
+    ([text, classes]) => element('span', classes, text)));
+  const open = pairs(run.open);
+  $('objections').hidden = !open.length;
+  $('objections').replaceChildren(element('h2', '', label('openObjections')),
+    ...open.map(([id, text]) => field(id, text, 'challenge')));
+  $('prev').setAttribute('aria-label', label('previous'));
+  $('next').setAttribute('aria-label', label('next'));
+  $('prev').title = label('previous');
+  $('next').title = label('next');
+  findingOptions();
+}
+
+function renderMap() {
+  renderFindingFilter();
+  renderGraph();
+  toolbar();
+  renderDetail();
+  markCurrentTurn();
+}
+
+function setView(next, target) {
+  view = next;
+  for (const control of document.querySelectorAll('[data-view]')) {
+    const active = control.dataset.view === view;
+    $(control.dataset.view).hidden = !active;
+    control.setAttribute('aria-pressed', String(active));
+  }
+  if (view === 'map') renderMap();
+  if (view === 'changes') renderChanges(target);
+  if (view === 'conversation') renderConversation();
+}
+
+function stop() {
+  clearInterval(timer);
+  timer = 0;
+}
+
+function select(index, part, focus = false) {
+  stop();
+  selected = index;
+  selectedPart = part;
+  renderMap();
+  if (focus) $('graph').querySelector('[aria-pressed="true"]')?.focus();
+}
+
+function advance(offset, focus = false) {
+  const indices = activeIndices();
+  if (!indices.length) return;
+  const position = Math.max(0, Math.min(indices.length - 1, indices.indexOf(selected) + offset));
+  select(indices[position], findingId, focus || (offset < 0 ? position === 0 : position === indices.length - 1));
+}
+
+function pickFromElsewhere(index, part = '') {
+  stop();
+  findingId = part;
+  selected = index;
+  selectedPart = part;
+  setView('map');
+  $('graph').querySelector('[aria-pressed="true"]')?.focus();
+}
+
+function showChanges(target) {
+  stop();
+  setView('changes', target);
+}
+
+function expandRail(open) {
+  $('rail').classList.toggle('expanded', open);
+  $('rail-toggle').setAttribute('aria-expanded', String(open));
+}
+
+$('rail-toggle').addEventListener('click', () => expandRail(!$('rail').classList.contains('expanded')));
+$('finding-select').addEventListener('change', () => {
+  findingId = $('finding-select').value;
+  const indices = activeIndices();
+  select(indices.includes(selected) ? selected : indices[0] ?? -1, findingId);
+});
+$('finding-history').addEventListener('click', () => showChanges(findingId));
+$('search').addEventListener('input', () => {
+  stop();
+  page = 0;
+  updateMatches();
+  renderRail();
+  setView('conversation');
+});
+for (const control of document.querySelectorAll('[data-lang]')) {
+  control.addEventListener('click', () => {
+    stop();
+    language = control.dataset.lang;
+    renderHeader();
+    page = 0;
+    updateMatches();
+    renderRail();
+    setView(view);
+  });
+}
+for (const control of document.querySelectorAll('[data-view]')) {
+  control.addEventListener('click', () => { stop(); setView(control.dataset.view); });
+}
+$('prev').addEventListener('click', () => advance(-1));
+$('next').addEventListener('click', () => advance(1));
+for (const [id, step] of [['page-prev', -1], ['page-next', 1]]) {
+  $(id).addEventListener('click', () => {
+    page += step;
+    renderConversation();
+    $('results').scrollIntoView({ block: 'nearest' });
+    if ($(id).disabled) $(step === 1 ? 'page-prev' : 'page-next').focus();
+  });
+}
+$('play').addEventListener('click', () => {
+  if (timer) { stop(); renderMap(); return; }
+  const indices = activeIndices();
+  let position = 0;
+  selected = indices[position];
+  selectedPart = findingId;
+  timer = setInterval(() => {
+    selected = indices[++position];
+    selectedPart = findingId;
+    if (position === indices.length - 1) stop();
+    renderMap();
+  }, 2950);
+  renderMap();
+});
+$('close').addEventListener('click', () => $('source').close());
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && timer) { stop(); renderMap(); }
+});
+document.addEventListener('keydown', event => {
+  if (event.ctrlKey || event.altKey || event.metaKey || $('source').open || event.target.matches('input, select')) return;
+  if (event.key === '/') {
+    event.preventDefault();
+    expandRail(true);
+    $('search').focus();
+  } else if (view === 'map' && turns.length && event.target.closest('#map') &&
+      ['ArrowLeft', 'ArrowRight'].includes(event.key)) {
+    event.preventDefault();
+    advance(event.key === 'ArrowRight' ? 1 : -1, true);
+  }
+});
+new ResizeObserver(draw).observe($('graph'));
+window.addEventListener('resize', draw);
+narrow.addEventListener('change', () => { if (view === 'map') renderMap(); });
+renderHeader();
+renderRail();
+setView('map');
+})();
+"""
+
+
+def _render_discussion_map(data: dict) -> str:
+    import base64
+
+    script = _DISCUSSION_MAP_SCRIPT
+    digest = base64.b64encode(hashlib.sha256(script.encode("utf-8")).digest()).decode("ascii")
+    # JSON strings are inert only while they stay inside the script data element.
+    html_sensitive = {ord("<"): r"\u003c", ord(">"): r"\u003e", ord("&"): r"\u0026"}
+    payload = json.dumps(data, ensure_ascii=True, allow_nan=False).translate(html_sensitive)
+    page = _DISCUSSION_MAP_PAGE.replace("{SCRIPT_HASH}", digest, 1)
+    return page.replace("{DATA}", payload, 1) + "<script>" + script + "</script>\n</body>\n</html>\n"
+
+
+def _map_cli(argv: list[str], parser: argparse.ArgumentParser) -> int:
+    option, separator, value = argv[0].partition("=")
+    if option == "--map" and not separator and len(argv) == 2:
+        value = argv[1]
+    elif not (option == "--map" and separator and len(argv) == 1):
+        parser.error("--map requires one run directory or ID and no other options")
+    if not value or (not separator and value.startswith("-")):
+        parser.error("--map requires one run directory or ID")
+    return _write_run_map(value)
+
+
 def main() -> int:
-    if sys.argv[1:2] == ["debate"]:
-        return _launch(_debate_config(sys.argv[2:]))
+    argv = sys.argv[1:]
+    if any(arg.partition("=")[0] == "--map" for arg in argv):
+        return _map_cli(argv, _build_arg_parser())
+    if argv[:1] == ["debate"]:
+        return _launch(_debate_config(argv[1:]))
     ap = _build_arg_parser()
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if args.map is not None:
+        ap.error("use the full --map option on its own")
 
     finding_exit = _maybe_handle_findings(args, ap)
     if finding_exit is not None:
@@ -11230,8 +13020,10 @@ def _launch(cfg: DuetConfig) -> int:
         print(f"[duet] setup failed: {exc}", file=sys.stderr)
         return 1
     if cfg.debate:
+        _offer_run_map(cfg, state)
         return 0 if state["finished_reason"] in {FINISHED_DEBATE_AGREED, "dry_run"} else 1
     _announce_finding_report(state)
+    _offer_run_map(cfg, state)
     if state.get("finished_reason") in {
         FINISHED_KICKOFF_ERROR,
         FINISHED_SETUP_ERROR,
