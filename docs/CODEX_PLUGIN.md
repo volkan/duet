@@ -128,6 +128,7 @@ Use `--no-finding-reports` to opt out.
 The skill [tracks the run](../plugins/duet/skills/duet/SKILL.md#discover-and-monitor)
 and reports blocked tools and missing checks. Review the final diff
 and run the checks even if both agents agree.
+Ask for an [offline discussion map](USAGE.md#after-a-run-finishes) after a run or for a saved run.
 
 ## Upgrade
 

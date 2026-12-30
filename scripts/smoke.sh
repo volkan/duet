@@ -983,13 +983,16 @@ PY
 
 expect "report needs readable state" 3 "$DUET" --report "$TMPD/no-finding-run"
 expect "resolve requires continuation" 2 "$DUET" --resolve L1
-expect "finding report continuation and feedback CLI" 0 python3 - "$DUET_ABS" "$TMPD" <<'PY'
+expect "map needs a saved run" 3 "$DUET" --map "$TMPD/no-map-run"
+expect "map rejects launch options" 2 "$DUET" --map "$TMPD/no-map-run" --dry-run
+expect "finding report, map, continuation, and feedback CLI" 0 python3 - "$DUET_ABS" "$TMPD" <<'PY'
 import json
 import os
 import pathlib
 import shlex
 import subprocess
 import sys
+from urllib.parse import unquote, urlsplit
 
 duet, raw = sys.argv[1:]
 root = pathlib.Path(raw) / "finding-workflow"
@@ -1012,15 +1015,36 @@ else:
 binary.chmod(0o755)
 env = dict(os.environ, HOME=str(root / "home"), DUET_METRICS="1",
            PATH=str(binary.parent) + os.pathsep + os.environ["PATH"])
-def command(*args):
+def invoke(*args):
     result = subprocess.run([duet, *args], env=env, text=True, capture_output=True)
     assert result.returncode == 0, (result.returncode, result.stderr)
-    return result.stdout
+    return result
+
+def command(*args):
+    return invoke(*args).stdout
+
 info = root / "info.json"
-first_output = command("--finding-reports", "--lead", "opencode:reviewer", "--partner", "opencode:reviewer",
+first = invoke("--finding-reports", "--lead", "opencode:reviewer", "--partner", "opencode:reviewer",
         "--task", "private-task-marker", "--cwd", str(root), "--turns", "2", "--recap",
         "--metrics-kind", "test", "--runs-dir", str(root / "runs"), "--run-info-file", str(info))
+first_output = first.stdout
 run = pathlib.Path(json.loads(info.read_text())["run_dir"])
+maps = root / "home" / ".duet" / "maps"
+offers = [line for line in first.stderr.splitlines() if "Want a private link to the discussion map?" in line]
+assert len(offers) == 1
+map_argv = shlex.split(offers[0].split("? ", 1)[1])
+assert map_argv == ["duet", "--map", str(run.resolve())]
+assert not maps.exists()
+original = {path.name: path.read_bytes() for path in run.iterdir() if path.is_file()}
+mapped = invoke(*map_argv[1:])
+assert len(mapped.stdout.splitlines()) == 1 and not mapped.stderr
+link = urlsplit(mapped.stdout.strip())
+html = pathlib.Path(unquote(link.path))
+assert link.scheme == "file" and html.parent == maps
+assert html.stat().st_mode & 0o777 == 0o600
+assert maps.stat().st_mode & 0o777 == 0o700
+assert "Missing requirement" in html.read_text(encoding="utf-8")
+assert original == {path.name: path.read_bytes() for path in run.iterdir() if path.is_file()}
 report = json.loads(command("--report", str(run), "--json"))
 assert report["summary"]["unresolved"] == 1
 assert report["unresolved_reasons"] == {"single_assessment": 0, "disputed": 0, "open": 1}

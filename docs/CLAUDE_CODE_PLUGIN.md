@@ -94,6 +94,7 @@ See [custom commands](../plugins/duet/skills/duet/SKILL.md#upstream-command)
 for worktree options. Open `review.md` for findings and checks.
 [Continue an open finding](FINDINGS.md#continue-an-unresolved-finding)
 only if you want another run.
+Ask for an [offline discussion map](USAGE.md#after-a-run-finishes) after a run or for a saved run.
 
 ## Upgrade
 

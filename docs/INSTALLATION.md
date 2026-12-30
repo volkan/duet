@@ -87,6 +87,10 @@ For [OpenCode v2](OPENCODE_PLUGIN.md#opencode-peer-models), the peer checks
 the effort level when its turn starts. The skill does not start a shared
 service to look up models.
 
+After a run, the skill asks once whether you want an offline discussion map.
+It creates and returns a local link only when you request one.
+You can also request a map for a saved run. See [map details](USAGE.md#after-a-run-finishes).
+
 The skill stops a run only on request. A merge into your branch and
 [worktree removal](USAGE.md#cleanup) each need your explicit request.
 Confirm any changes or commits you want to discard.

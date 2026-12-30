@@ -775,6 +775,7 @@ The table below covers the main command.
 | `--no-codex-fast` | explicitly disable fast mode, including `codex_fast: true` from YAML/JSON or a value restored by `--continue` |
 | `--trust-state` | with `--continue`, allow `state.json`-sourced `verify_cmd`, agent `extra_args`, extra access roots, and authority-widening sandbox/permission values to be replayed after you inspect and trust that run directory. Fresh CLI values override saved settings without requiring this flag |
 | `--status RUN_DIR_OR_ID` | print a one-shot health summary of an existing run and exit. Accepts a path or a bare run id (`20260507-082801`); see [Output layout and status mode](#output-layout-and-status-mode). Read-only |
+| `--map RUN_DIR_OR_ID` | Write a private offline HTML map for one saved run. Accept a run directory or unique known ID. Exit 2 for usage errors and 3 for read, data, or write errors. |
 | `--json` | with `--status`, `--stats`, or `--report`, emit the corresponding schema-v1 JSON document |
 | `--finding-reports` | request structured claim assessments and write local `review.md`; enabled by both review recipes; YAML key `finding_reports:` |
 | `--no-finding-reports` | disable finding reports, including recipe, config, or continued-run settings |
@@ -841,6 +842,7 @@ runs/                                       # or <cwd>/.duet/runs/ for foreign -
     decision.json                            # same result for scripts
     feedback.json                            # latest human outcome, only after --feedback
     state.json                               # task, agents, session_ids, history,
+                                             # seed_origin, history[].worktree_handoff_chars,
                                              # phase, finished_reason, duet_pid,
                                              # sentinel/sandbox/permissions/reasoning,
                                              # worktree/worktree_for/worktree_kind,
@@ -861,6 +863,7 @@ runs/                                       # or <cwd>/.duet/runs/ for foreign -
 
 Agents can access these files under `--runs-dir`.
 [Central metrics](#central-metrics) use a separate directory.
+`--map` writes outside the run folder under `~/.duet/maps/`.
 
 When `--task-from-cmd` is used, `turn-00-kickoff.pid` exists while it runs and
 `turn-00-kickoff.stderr.log` preserves diagnostics. If `--run-info-file` is
@@ -1336,6 +1339,23 @@ Read `recap.md` for a summary if enabled, `transcript.md` for full turns,
 and `turn-*.stderr.log` for tool output. [Review findings](FINDINGS.md)
 in `review.md`. Check the final diff in a fresh context and run tests
 before merging.
+
+After a non-preview run with turns, Duet offers an offline discussion map on stderr.
+The offer does not wait for input. Run `duet --map "$RUN"` to create a map,
+including for an older saved run. Duet prints the local file URI on stdout.
+Step through saved replies, findings, and proposal revisions in the map.
+
+Select a closed objection to see the last answer before it closed.
+
+For older runs, the map shows “Unconfirmed” if it cannot verify both approvals.
+
+The map requires `state.json`. If `transcript.md` is absent, the map is partial.
+Duet limits each input file to 16 MiB and history to 1,000 entries.
+
+The map can contain sensitive discussion text. If Duet cannot separate a reply
+from Git output, it omits that reply and marks the map as partial.
+Duet omits opening text copied from an earlier session and legacy agent error diagnostics.
+This command does not run peers, resume the run, or change its archive.
 
 ### Review changes
 
